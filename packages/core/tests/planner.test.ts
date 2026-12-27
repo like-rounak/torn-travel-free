@@ -619,6 +619,99 @@ describe('BETA two-way live trading solver', () => {
     assert.equal(uk.inboundQty, 28);
     assert.equal(uk.netCashRequired, 28 * 862_000);
   });
+
+  it('integrates outbound into multi-trip generateTravelPlan with current travel and predictive inbound restocks', () => {
+    const restockItems = [
+      makeItem({
+        country_code: 'uni',
+        country_name: 'United Kingdom',
+        country_short_name: 'UK',
+        country_tier: 2,
+        standard_min: 151,
+        airstrip_min: 106,
+        private_min: 76,
+        business_min: 45,
+        item_id: 266,
+        item_name: 'Nessie Plushie',
+        category: 'plushie',
+        stock: 0, // Out of stock RIGHT NOW, but predicted to restock before Trip #2 lands!
+        cost: 200,
+        market_price: 35_000,
+        avg_restock_qty: 1000,
+        avg_restock_interval_min: 120,
+        avg_drain_per_min: 2,
+        predicted_next_restock_at: new Date(now + 60 * 60_000).toISOString(),
+      }),
+    ];
+
+    const plan = generateTravelPlan(
+      restockItems,
+      {
+        ...DEFAULT_PLANNER_SETTINGS,
+        capacity: 28,
+        travelMethod: 'business',
+        autoShiftHours: 6,
+        enabledCountries: ['uni'],
+        respectAbroadStock: true,
+      },
+      now,
+      {
+        foreignCatalog,
+        outboundBuySource: 'best_bulk',
+        currentTravel: {
+          status: 'flying_to',
+          countryCode: 'uni',
+          countryName: 'United Kingdom',
+          timeLeftMinutes: 20,
+          arrivesAtIso: new Date(now + 20 * 60_000).toISOString(),
+        },
+      },
+    );
+
+    // Trip #1 locks the active flight with zero outbound (already airborne)
+    assert.equal(plan.trips[0].isCurrentTrip, true);
+    assert.equal(plan.trips[0].currentPhase, 'flying_to');
+    assert.equal(plan.trips[0].outboundItems?.length, 0);
+    assert.equal(plan.trips[0].noOutboundReason, 'Already in flight');
+
+    // Trip #2 departs from Torn with live outbound Xanax AND predicted restocked Nessie inbound!
+    const t2 = plan.trips[1];
+    assert.ok(t2);
+    assert.equal(t2.isCurrentTrip, false);
+    assert.equal(t2.outboundItems?.length, 1);
+    assert.equal(t2.outboundItems?.[0].sellPrice, 920_000);
+    assert.equal(t2.items[0]?.itemId, 266);
+    assert.ok((t2.outboundProfit ?? 0) > 0);
+    assert.ok((plan.summary.totalOutboundProfit ?? 0) > 0);
+
+    // Also verifies returning phase waits cleanly before departing Trip #2 with outbound
+    const retPlan = generateTravelPlan(
+      restockItems,
+      {
+        ...DEFAULT_PLANNER_SETTINGS,
+        capacity: 28,
+        travelMethod: 'business',
+        autoShiftHours: 6,
+        enabledCountries: ['uni'],
+        respectAbroadStock: true,
+      },
+      now,
+      {
+        foreignCatalog,
+        outboundBuySource: 'best_bulk',
+        currentTravel: {
+          status: 'returning',
+          countryCode: 'uni',
+          countryName: 'United Kingdom',
+          timeLeftMinutes: 30,
+          arrivesAtIso: new Date(now + 30 * 60_000).toISOString(),
+        },
+      },
+    );
+    assert.equal(retPlan.trips[0].currentPhase, 'returning');
+    assert.equal(retPlan.trips[0].noOutboundReason, 'Returning to Torn');
+    assert.ok((retPlan.trips[1]?.outboundItems?.length ?? 0) > 0);
+  });
 });
 
 describe('anonymous telemetry & trip outcome classifier', () => {

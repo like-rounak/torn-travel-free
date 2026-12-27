@@ -1,5 +1,6 @@
-import { COUNTRY_MAP, DEFAULT_BCT_PRICE, FLIGHT_TIME_VARIANCE } from './constants.js';
+import { COUNTRY_MAP, DEFAULT_BCT_PRICE, FLIGHT_TIME_VARIANCE, MAX_CITY_SHOP_BUY_PER_DAY } from './constants.js';
 import { getOneWayFlightMinutes } from './travel.js';
+import { buildOutboundByCountry, solveCountryOutbound, type SolvedOutboundLeg } from './two-way.js';
 import type {
   AlternativeBagItem,
   CompanySpecial,
@@ -767,6 +768,7 @@ function toPlannedTrip(params: {
   tripNumber: number;
   countryCode: CountryCode;
   bag: SolvedBag;
+  outbound?: SolvedOutboundLeg | null;
   departMs: number;
   landMs: number | null;
   returnMs: number | null;
@@ -780,8 +782,14 @@ function toPlannedTrip(params: {
   note: string | null;
 }): PlannedTrip {
   const info = COUNTRY_MAP.get(params.countryCode)!;
-  const netProfit = params.bag.grossProfit - params.bctCost;
-  const cashNeeded = params.bag.totalCost + params.bctCost;
+  const out = params.outbound ?? null;
+  const outboundProfit = out?.profit ?? 0;
+  const outboundCost = out?.totalCost ?? 0;
+  const outboundRevenue = out?.totalRevenue ?? 0;
+  const netProfit = outboundProfit + params.bag.grossProfit - params.bctCost;
+  const cashNeeded = out
+    ? Math.max(outboundCost + params.bctCost, outboundCost + params.bag.totalCost - outboundRevenue + params.bctCost)
+    : params.bag.totalCost + params.bctCost;
   const roi = cashNeeded > 0 ? (netProfit / cashNeeded) * 100 : 0;
   return {
     tripNumber: params.tripNumber,
@@ -804,6 +812,16 @@ function toPlannedTrip(params: {
     profitPerHour: params.durationMinutes > 0 ? (netProfit / params.durationMinutes) * 60 : 0,
     roiPercent: roi,
     note: params.note,
+    ...(out
+      ? {
+          outboundItems: out.items,
+          outboundCost,
+          outboundRevenue,
+          outboundProfit,
+          noOutboundReason: out.noOutboundReason,
+          inboundProfit: params.bag.grossProfit,
+        }
+      : {}),
   };
 }
 
@@ -842,6 +860,41 @@ export function generateTravelPlan(
   const trips: PlannedTrip[] = [];
   let startOffset = 0;
 
+  const twoWayEnabled = Boolean(options.foreignCatalog && options.foreignCatalog.length > 0);
+  const outboundBuySource = options.outboundBuySource ?? 'best_bulk';
+  const respectCityBuyCap = options.respectCityBuyCap ?? true;
+  const outboundByCountry = twoWayEnabled
+    ? buildOutboundByCountry(options.foreignCatalog!, settings)
+    : null;
+  let initialCityBuyLeft = respectCityBuyCap ? MAX_CITY_SHOP_BUY_PER_DAY : Number.MAX_SAFE_INTEGER;
+
+  const solveOutboundIfEnabled = (
+    cc: CountryCode,
+    cashBudget: number | null,
+    tripBct: number,
+    cityLeft: number,
+  ): SolvedOutboundLeg | null => {
+    if (!outboundByCountry) return null;
+    return solveCountryOutbound(
+      outboundByCountry.get(cc) ?? [],
+      settings,
+      outboundBuySource,
+      cashBudget !== null ? Math.max(0, cashBudget - tripBct) : null,
+      respectCityBuyCap,
+      cityLeft,
+    );
+  };
+
+  const cashAfterOutbound = (
+    cashBudget: number | null,
+    tripBct: number,
+    outbound: SolvedOutboundLeg | null,
+  ): number | null => {
+    if (cashBudget === null) return null;
+    if (!outbound) return Math.max(0, cashBudget - tripBct);
+    return Math.max(0, cashBudget - tripBct - outbound.totalCost + outbound.totalRevenue);
+  };
+
   // For Torn trips after the current flight, prefer maxCashPerTrip; fall back to cashOnHand if set.
   const regularCashLimit = settings.maxCashPerTrip ?? settings.cashOnHand;
   // For the active/in-flight/abroad trip, carrying cash is strictly what you have on hand!
@@ -879,6 +932,16 @@ export function generateTravelPlan(
         profitPerHour: 0,
         roiPercent: 0,
         note: `Returning to Torn — next departure ready in ${waitMin + transferMin}m`,
+        ...(twoWayEnabled
+          ? {
+              outboundItems: [],
+              outboundCost: 0,
+              outboundRevenue: 0,
+              outboundProfit: 0,
+              noOutboundReason: 'Returning to Torn',
+              inboundProfit: 0,
+            }
+          : {}),
       });
       startOffset = dur;
     } else if (currentTravel.countryCode) {
@@ -916,6 +979,18 @@ export function generateTravelPlan(
           tripNumber: 1,
           countryCode: cc,
           bag,
+          outbound: twoWayEnabled
+            ? {
+                items: [],
+                totalQty: 0,
+                totalCost: 0,
+                totalRevenue: 0,
+                profit: 0,
+                cityQtyUsed: 0,
+                noOutboundReason:
+                  currentTravel.status === 'in_abroad' ? 'Already abroad' : 'Already in flight',
+              }
+            : null,
           departMs: startMs,
           landMs,
           returnMs: new Date(landMs + returnOneWay * 60000).getTime(),
@@ -952,10 +1027,13 @@ export function generateTravelPlan(
           Boolean(settings.enabledCategories[e.item.category]) &&
           !settings.disabledItemIds.includes(e.item.item_id),
       );
+      const rehabCash = trips.length === 0 ? currentTripCashLimit : regularCashLimit;
+      const rehabOutbound = solveOutboundIfEnabled('swi', rehabCash, bctPrice, initialCityBuyLeft);
+      if (rehabOutbound) initialCityBuyLeft = Math.max(0, initialCityBuyLeft - rehabOutbound.cityQtyUsed);
       const bag = solveCountryBag(
         makeBagCandidates(rawGroup, settings.respectAbroadStock, landMs, nowMs, initialConsumed),
         futureBagSettings,
-        trips.length === 0 ? currentTripCashLimit : regularCashLimit,
+        cashAfterOutbound(rehabCash, bctPrice, rehabOutbound),
       );
       for (const bi of bag.items) {
         const k = `swi:${bi.itemId}`;
@@ -967,6 +1045,7 @@ export function generateTravelPlan(
           tripNumber: trips.length + 1,
           countryCode: 'swi',
           bag,
+          outbound: rehabOutbound,
           departMs,
           landMs,
           returnMs: isOw ? null : departMs + swiOneWay * 2 * 60000,
@@ -998,11 +1077,16 @@ export function generateTravelPlan(
           const oneWay = getOneWayFlightMinutes(cc, settings.travelMethod, settings.mailingBook);
           const rt = oneWay * 2 + transferMin;
           const group = enabledCountryGroups.get(cc) ?? [];
-          const bag = solveCountryBag(makeBagCandidates(group, false, startMs, nowMs), futureBagSettings, regularCashLimit);
-          const netProfit = bag.grossProfit - bctPrice;
-          return { cc, oneWay, rt, bag, netProfit };
+          const outbound = solveOutboundIfEnabled(cc, regularCashLimit, bctPrice, initialCityBuyLeft);
+          const bag = solveCountryBag(
+            makeBagCandidates(group, false, startMs, nowMs),
+            futureBagSettings,
+            cashAfterOutbound(regularCashLimit, bctPrice, outbound),
+          );
+          const netProfit = (outbound?.profit ?? 0) + bag.grossProfit - bctPrice;
+          return { cc, oneWay, rt, bag, outbound, netProfit };
         })
-        .filter((a) => a.netProfit > 0 && a.bag.totalQty > 0);
+        .filter((a) => a.netProfit > 0 && (a.bag.totalQty > 0 || (a.outbound?.totalQty ?? 0) > 0));
 
       const dp = new Float64Array(remaining + 1);
       const choice: Array<(typeof actions)[number] | null> = new Array(remaining + 1).fill(null);
@@ -1062,6 +1146,7 @@ export function generateTravelPlan(
             tripNumber: trips.length + 1,
             countryCode: step.a.cc,
             bag: step.a.bag,
+            outbound: step.a.outbound,
             departMs,
             landMs,
             returnMs,
@@ -1084,6 +1169,7 @@ export function generateTravelPlan(
         totalProfit: number;
         endedAbroad: boolean;
         consumed: Map<string, number>;
+        cityBuyLeft: number;
         trips: PlannedTrip[];
       }
 
@@ -1091,7 +1177,14 @@ export function generateTravelPlan(
         ...enabledCodes.map((cc) => getOneWayFlightMinutes(cc, settings.travelMethod, settings.mailingBook)),
       );
       let beam: BeamNode[] = [
-        { offset: startOffset, totalProfit: 0, endedAbroad: false, consumed: initialConsumed, trips: [] },
+        {
+          offset: startOffset,
+          totalProfit: 0,
+          endedAbroad: false,
+          consumed: initialConsumed,
+          cityBuyLeft: initialCityBuyLeft,
+          trips: [],
+        },
       ];
       const completed: BeamNode[] = [];
       let iter = 0;
@@ -1118,13 +1211,14 @@ export function generateTravelPlan(
             const departMs = startMs + node.offset * 60000;
             const landMs = departMs + oneWay * 60000;
             const group = enabledCountryGroups.get(cc) ?? [];
+            const outbound = solveOutboundIfEnabled(cc, regularCashLimit, bctPrice, node.cityBuyLeft);
             const bag = solveCountryBag(
               makeBagCandidates(group, true, landMs, nowMs, node.consumed),
               futureBagSettings,
-              regularCashLimit,
+              cashAfterOutbound(regularCashLimit, bctPrice, outbound),
             );
-            const netProfit = bag.grossProfit - bctPrice;
-            if (bag.totalQty <= 0 || netProfit <= 0) continue;
+            const netProfit = (outbound?.profit ?? 0) + bag.grossProfit - bctPrice;
+            if ((bag.totalQty <= 0 && (outbound?.totalQty ?? 0) <= 0) || netProfit <= 0) continue;
 
             if (canRt) {
               expanded = true;
@@ -1137,6 +1231,7 @@ export function generateTravelPlan(
                 tripNumber: node.trips.length + 1,
                 countryCode: cc,
                 bag,
+                outbound,
                 departMs,
                 landMs,
                 returnMs: departMs + oneWay * 2 * 60000,
@@ -1154,6 +1249,7 @@ export function generateTravelPlan(
                 totalProfit: node.totalProfit + netProfit,
                 endedAbroad: false,
                 consumed: nextConsumed,
+                cityBuyLeft: Math.max(0, node.cityBuyLeft - (outbound?.cityQtyUsed ?? 0)),
                 trips: [...node.trips, trip],
               });
             }
@@ -1164,6 +1260,7 @@ export function generateTravelPlan(
                 tripNumber: node.trips.length + 1,
                 countryCode: cc,
                 bag,
+                outbound,
                 departMs,
                 landMs,
                 returnMs: null,
@@ -1181,6 +1278,7 @@ export function generateTravelPlan(
                 totalProfit: node.totalProfit + netProfit,
                 endedAbroad: true,
                 consumed: node.consumed,
+                cityBuyLeft: Math.max(0, node.cityBuyLeft - (outbound?.cityQtyUsed ?? 0)),
                 trips: [...node.trips, trip],
               });
             }
@@ -1217,6 +1315,8 @@ export function generateTravelPlan(
   }
 
   const totalProfit = trips.reduce((s, t) => s + t.profit, 0);
+  const totalOutboundProfit = trips.reduce((s, t) => s + (t.outboundProfit ?? 0), 0);
+  const totalInboundProfit = trips.reduce((s, t) => s + (t.inboundProfit ?? (t.profit + t.bctCost)), 0);
   const totalCashTurnover = trips.reduce((s, t) => s + t.totalCashNeeded, 0);
   const peakCashRequired = trips.reduce((m, t) => Math.max(m, t.totalCashNeeded), 0);
   const totalItemsBought = trips.reduce((s, t) => s + t.totalQty, 0);
@@ -1359,6 +1459,7 @@ export function generateTravelPlan(
     trips: enrichedTrips,
     summary: {
       totalProfit,
+      ...(twoWayEnabled ? { totalOutboundProfit, totalInboundProfit } : {}),
       totalCashTurnover,
       peakCashRequired,
       totalTrips: trips.length,

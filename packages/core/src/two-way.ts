@@ -204,6 +204,121 @@ function solveOutboundBag(
   return best.items;
 }
 
+export interface SolvedOutboundLeg {
+  items: OutboundBagItem[];
+  totalQty: number;
+  totalCost: number;
+  totalRevenue: number;
+  profit: number;
+  cityQtyUsed: number;
+  noOutboundReason: string | null;
+}
+
+export function buildOutboundByCountry(
+  foreignCatalog: ForeignSellCatalogItem[],
+  settings: PlannerSettings,
+): Map<CountryCode, ForeignSellCatalogItem[]> {
+  const blacklisted = new Set<number>(settings.blacklistedItemIds);
+  const disabledIds = new Set<number>(settings.disabledItemIds);
+  const map = new Map<CountryCode, ForeignSellCatalogItem[]>();
+  for (const f of foreignCatalog) {
+    if (NON_PACKABLE_ITEM_IDS.has(f.item_id)) continue;
+    if (blacklisted.has(f.item_id) || disabledIds.has(f.item_id)) continue;
+    if (!settings.enabledCategories[f.category]) continue;
+    const list = map.get(f.country_code);
+    if (list) list.push(f);
+    else map.set(f.country_code, [f]);
+  }
+  return map;
+}
+
+/**
+ * Solves the optimal outbound ("pack & sell abroad") leg for a single country
+ * departing from Torn using strictly live buy/sell prices (zero predictions).
+ */
+export function solveCountryOutbound(
+  rawOut: ForeignSellCatalogItem[],
+  settings: PlannerSettings,
+  outboundBuySource: OutboundBuySource,
+  cashBudget: number | null,
+  respectCityBuyCap: boolean,
+  cityBuyRemaining: number = MAX_CITY_SHOP_BUY_PER_DAY,
+): SolvedOutboundLeg {
+  const candidates: OutboundCandidate[] = [];
+  for (const entry of rawOut) {
+    const buy = resolveDomesticBuy(entry, outboundBuySource, respectCityBuyCap);
+    if (!buy) continue;
+    const hasLiveBm = entry.is_black_market && typeof entry.live_cost === 'number' && entry.live_cost > 0;
+    const sellPrice = hasLiveBm ? Math.round(entry.live_cost!) : Math.round(entry.static_sell_price);
+    if (sellPrice <= 0) continue;
+    const unitProfit = sellPrice - buy.buyPrice;
+    if (unitProfit <= 0) continue;
+    const cityCap =
+      buy.buySource === 'city_buy' && respectCityBuyCap
+        ? Math.max(0, cityBuyRemaining)
+        : MAX_FOREIGN_SELL_PER_ITEM;
+    const maxQty = Math.min(MAX_FOREIGN_SELL_PER_ITEM, buy.capQty, cityCap);
+    if (maxQty <= 0) continue;
+    candidates.push({
+      entry,
+      buySource: buy.buySource,
+      buyPrice: buy.buyPrice,
+      sellPrice,
+      priceIsLive: hasLiveBm,
+      unitProfit,
+      maxQty,
+    });
+  }
+
+  if (candidates.length === 0) {
+    return {
+      items: [],
+      totalQty: 0,
+      totalCost: 0,
+      totalRevenue: 0,
+      profit: 0,
+      cityQtyUsed: 0,
+      noOutboundReason: 'Fly empty — no profitable outbound sales',
+    };
+  }
+
+  const items = solveOutboundBag(
+    candidates,
+    settings.capacity,
+    settings.companySpecial,
+    cashBudget !== null ? Math.max(0, cashBudget) : null,
+    respectCityBuyCap,
+  );
+  if (items.length === 0) {
+    return {
+      items: [],
+      totalQty: 0,
+      totalCost: 0,
+      totalRevenue: 0,
+      profit: 0,
+      cityQtyUsed: 0,
+      noOutboundReason: 'Fly empty — insufficient cash for outbound buys',
+    };
+  }
+
+  const totalQty = items.reduce((s, i) => s + i.qty, 0);
+  const totalCost = items.reduce((s, i) => s + i.totalCost, 0);
+  const totalRevenue = items.reduce((s, i) => s + i.totalRevenue, 0);
+  const cityQtyUsed = items
+    .filter((i) => i.buySource === 'city_buy')
+    .reduce((s, i) => s + i.qty, 0);
+
+  return {
+    items,
+    totalQty,
+    totalCost,
+    totalRevenue,
+    profit: totalRevenue - totalCost,
+    cityQtyUsed,
+    noOutboundReason: null,
+  };
+}
+
 /**
  * Pure LIVE-DATA combinatorial two-way route optimizer (Travel 2.0):
  * Outbound leg: buy in Torn -> pack -> sell to foreign shop (0 items if all lose money).
@@ -229,10 +344,7 @@ export function computeTwoWayTradePlan(
   const maxRoundTripMinutes = computeMaxRoundTripMinutes(settings, options.timing);
   const currentTravel = options.currentTravel ?? null;
   const enabledCountries = new Set<CountryCode>(settings.enabledCountries);
-  const blacklisted = new Set<number>(settings.blacklistedItemIds);
-  const disabledIds = new Set<number>(settings.disabledItemIds);
 
-  // Evaluate inbound items with live market/assured prices
   const evaluatedInbound = evaluateMarketItems(travelItems, settings, nowMs);
   const inboundByCountry = new Map<CountryCode, typeof evaluatedInbound>();
   for (const e of evaluatedInbound) {
@@ -242,15 +354,7 @@ export function computeTwoWayTradePlan(
     else inboundByCountry.set(e.item.country_code, [e]);
   }
 
-  const outboundByCountry = new Map<CountryCode, ForeignSellCatalogItem[]>();
-  for (const f of foreignCatalog) {
-    if (NON_PACKABLE_ITEM_IDS.has(f.item_id)) continue;
-    if (blacklisted.has(f.item_id) || disabledIds.has(f.item_id)) continue;
-    if (!settings.enabledCategories[f.category]) continue;
-    const list = outboundByCountry.get(f.country_code);
-    if (list) list.push(f);
-    else outboundByCountry.set(f.country_code, [f]);
-  }
+  const outboundByCountry = buildOutboundByCountry(foreignCatalog, settings);
 
   const results: TwoWayTripOption[] = [];
   const countriesToEval = new Set<CountryCode>([...enabledCountries]);
@@ -271,14 +375,16 @@ export function computeTwoWayTradePlan(
       (currentTravel!.status === 'flying_to' || currentTravel!.status === 'in_abroad') &&
       currentTravel!.countryCode === cc;
 
+    const returnWaitMin =
+      currentTravel?.status === 'returning' ? Math.max(1, currentTravel.timeLeftMinutes) + transferMin : 0;
     const oneWayMinutes = getOneWayFlightMinutes(cc, settings.travelMethod, settings.mailingBook);
     const roundTripMinutes = isActiveTrip
       ? (currentTravel!.status === 'flying_to' ? Math.max(1, currentTravel!.timeLeftMinutes) : 0) +
         oneWayMinutes +
         transferMin
-      : oneWayMinutes * 2 + transferMin;
+      : returnWaitMin + oneWayMinutes * 2 + transferMin;
 
-    if (!isActiveTrip && maxRoundTripMinutes !== null && roundTripMinutes > maxRoundTripMinutes) {
+    if (!isActiveTrip && maxRoundTripMinutes !== null && oneWayMinutes * 2 + transferMin > maxRoundTripMinutes) {
       continue;
     }
 
@@ -287,63 +393,30 @@ export function computeTwoWayTradePlan(
       ? settings.cashOnHand ?? settings.maxCashPerTrip
       : settings.maxCashPerTrip ?? settings.cashOnHand;
 
-    // 1. Solve outbound leg (skip if already airborne/abroad — user can't pack from Torn)
-    let outboundItems: OutboundBagItem[] = [];
-    let noOutboundReason: string | null = null;
-    if (isActiveTrip) {
-      noOutboundReason =
-        currentTravel!.status === 'in_abroad' ? 'Already abroad' : 'Already in flight';
-    } else {
-      const rawOut = outboundByCountry.get(cc) ?? [];
-      const candidates: OutboundCandidate[] = [];
-      for (const entry of rawOut) {
-        const buy = resolveDomesticBuy(entry, outboundBuySource, respectCityBuyCap);
-        if (!buy) continue;
-        // Black Market sellback matches live current_stocks.cost dynamically!
-        const hasLiveBm = entry.is_black_market && typeof entry.live_cost === 'number' && entry.live_cost > 0;
-        const sellPrice = hasLiveBm ? Math.round(entry.live_cost!) : Math.round(entry.static_sell_price);
-        if (sellPrice <= 0) continue;
-        const unitProfit = sellPrice - buy.buyPrice;
-        if (unitProfit <= 0) continue;
-        candidates.push({
-          entry,
-          buySource: buy.buySource,
-          buyPrice: buy.buyPrice,
-          sellPrice,
-          priceIsLive: hasLiveBm,
-          unitProfit,
-          maxQty: Math.min(MAX_FOREIGN_SELL_PER_ITEM, buy.capQty),
-        });
-      }
-
-      if (candidates.length === 0) {
-        noOutboundReason = 'Fly empty — no profitable outbound sales';
-      } else {
-        outboundItems = solveOutboundBag(
-          candidates,
-          settings.capacity,
-          settings.companySpecial,
+    const outbound = isActiveTrip
+      ? {
+          items: [] as OutboundBagItem[],
+          totalQty: 0,
+          totalCost: 0,
+          totalRevenue: 0,
+          profit: 0,
+          cityQtyUsed: 0,
+          noOutboundReason:
+            currentTravel!.status === 'in_abroad' ? 'Already abroad' : 'Already in flight',
+        }
+      : solveCountryOutbound(
+          outboundByCountry.get(cc) ?? [],
+          settings,
+          outboundBuySource,
           cashBudget !== null ? Math.max(0, cashBudget - tripBct) : null,
           respectCityBuyCap,
         );
-        if (outboundItems.length === 0) {
-          noOutboundReason = 'Fly empty — insufficient cash for outbound buys';
-        }
-      }
-    }
 
-    const outboundQty = outboundItems.reduce((s, i) => s + i.qty, 0);
-    const outboundCost = outboundItems.reduce((s, i) => s + i.totalCost, 0);
-    const outboundRevenue = outboundItems.reduce((s, i) => s + i.totalRevenue, 0);
-    const outboundProfit = outboundRevenue - outboundCost;
-
-    // Cash available abroad after selling outbound load!
     const cashAfterOutbound =
       cashBudget === null
         ? null
-        : Math.max(0, cashBudget - tripBct - outboundCost + outboundRevenue);
+        : Math.max(0, cashBudget - tripBct - outbound.totalCost + outbound.totalRevenue);
 
-    // 2. Solve inbound leg using strictly LIVE stock (`stock > 0`, zero predictions!)
     const inboundGroup = inboundByCountry.get(cc) ?? [];
     const liveCandidates = inboundGroup.map((e) => ({
       evalItem: e,
@@ -360,14 +433,12 @@ export function computeTwoWayTradePlan(
     const inboundCost = inboundBag.totalCost;
     const inboundProfit = inboundBag.grossProfit;
     const inboundRevenue = inboundCost + inboundProfit;
-
-    const totalProfit = outboundProfit + inboundProfit - tripBct;
+    const totalProfit = outbound.profit + inboundProfit - tripBct;
     const profitPerHour = roundTripMinutes > 0 ? (totalProfit / roundTripMinutes) * 60 : 0;
 
-    // Departure wallet cash needed: enough to buy outbound + BCT, AND cover any shortfall for inbound
     const netCashRequired = Math.max(
-      outboundCost + tripBct,
-      outboundCost + inboundCost - outboundRevenue + tripBct,
+      outbound.totalCost + tripBct,
+      outbound.totalCost + inboundCost - outbound.totalRevenue + tripBct,
     );
 
     results.push({
@@ -379,12 +450,12 @@ export function computeTwoWayTradePlan(
         : null,
       oneWayMinutes,
       roundTripMinutes,
-      outboundItems,
-      outboundQty,
-      outboundCost,
-      outboundRevenue,
-      outboundProfit,
-      noOutboundReason,
+      outboundItems: outbound.items,
+      outboundQty: outbound.totalQty,
+      outboundCost: outbound.totalCost,
+      outboundRevenue: outbound.totalRevenue,
+      outboundProfit: outbound.profit,
+      noOutboundReason: outbound.noOutboundReason,
       inboundItems: inboundBag.items,
       inboundQty: inboundBag.totalQty,
       inboundCost,

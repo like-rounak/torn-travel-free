@@ -6,7 +6,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, KeyRound, X } from 'lucide-react';
 import {
   DEFAULT_PLANNER_SETTINGS,
-  computeTwoWayTradePlan,
   generateTravelPlan,
   type CurrentTravelState,
   type ForeignSellCatalogItem,
@@ -34,18 +33,6 @@ import { PrivacyBanner } from './PrivacyBanner';
 import { SettingsPanel } from './SettingsPanel';
 import { SiteFooter } from './SiteFooter';
 import { TravelPlanView } from './TravelPlanView';
-
-const BetaTwoWayView = dynamic(
-  () => import('./BetaTwoWayView').then((m) => m.BetaTwoWayView),
-  {
-    ssr: false,
-    loading: () => (
-      <div className="rounded-lg border border-[#20242c] bg-[#111317] px-5 py-16 text-center text-[13px] text-[#7c8596]">
-        Loading live two-way routes…
-      </div>
-    ),
-  },
-);
 
 const ApiKeyModal = dynamic(
   () => import('./ApiKeyModal').then((m) => m.ApiKeyModal),
@@ -85,7 +72,6 @@ export function TornTravelApp({
   const [betaEnabled, setBetaEnabled] = useState<boolean>(false);
   const [outboundBuySource, setOutboundBuySource] = useState<OutboundBuySource>('best_bulk');
   const [respectCityBuyCap, setRespectCityBuyCap] = useState<boolean>(true);
-  const [twoWaySort, setTwoWaySort] = useState<'profitPerHour' | 'totalProfit'>('profitPerHour');
   const [bctPrice, setBctPrice] = useState<number>(initialBctPrice);
   const [feedSource, setFeedSource] = useState<'supabase' | 'live-fallback'>(initialSource);
   const [fetchedAtIso, setFetchedAtIso] = useState<string>(initialFetchedAtIso);
@@ -396,35 +382,26 @@ export function TornTravelApp({
         currentTravel: effectiveCurrentTravel,
         bctPrice,
         timing: connected ? (user?.timing ?? null) : null,
+        ...(betaEnabled
+          ? {
+              foreignCatalog,
+              outboundBuySource,
+              respectCityBuyCap,
+            }
+          : {}),
       }),
-    [items, effectiveSettings, minuteBucket, effectiveCurrentTravel, bctPrice, connected, user?.timing],
-  );
-
-  const twoWayPlan = useMemo(
-    () =>
-      betaEnabled
-        ? computeTwoWayTradePlan(items, foreignCatalog, effectiveSettings, minuteBucket, {
-            outboundBuySource,
-            respectCityBuyCap,
-            sortBy: twoWaySort,
-            currentTravel: effectiveCurrentTravel,
-            bctPrice,
-            timing: connected ? (user?.timing ?? null) : null,
-          })
-        : null,
     [
-      betaEnabled,
       items,
-      foreignCatalog,
       effectiveSettings,
       minuteBucket,
-      outboundBuySource,
-      respectCityBuyCap,
-      twoWaySort,
       effectiveCurrentTravel,
       bctPrice,
       connected,
       user?.timing,
+      betaEnabled,
+      foreignCatalog,
+      outboundBuySource,
+      respectCityBuyCap,
     ],
   );
 
@@ -437,10 +414,7 @@ export function TornTravelApp({
 
     const cc = user.currentTravel.countryCode;
     const primaryClassic = plan.trips.find((t) => t.countryCode === cc);
-    const primaryBeta = twoWayPlan?.options.find((o) => o.countryCode === cc);
-    const suggestedItemId = betaEnabled
-      ? primaryBeta?.inboundItems[0]?.itemId
-      : primaryClassic?.items[0]?.itemId;
+    const suggestedItemId = primaryClassic?.items[0]?.itemId;
     if (!suggestedItemId) return;
 
     savePendingTripIntent({
@@ -453,7 +427,7 @@ export function TornTravelApp({
       preTripItemIds: user.bagItemIds,
       startedAtMs: Date.now(),
     });
-  }, [connected, user, plan.trips, twoWayPlan, betaEnabled, settings.travelMethod]);
+  }, [connected, user, plan.trips, betaEnabled, settings.travelMethod]);
 
   const publicFlightNoTimer = Boolean(
     connected &&
@@ -544,76 +518,47 @@ export function TornTravelApp({
           </div>
         )}
 
-        {betaEnabled && twoWayPlan ? (
-          <>
-            <BetaTwoWayView
-              plan={twoWayPlan}
-              outboundBuySource={outboundBuySource}
-              respectCityBuyCap={respectCityBuyCap}
-              sortBy={twoWaySort}
-              onOutboundSourceChange={setOutboundBuySource}
-              onToggleCityCap={() => setRespectCityBuyCap((v) => !v)}
-              onSortChange={setTwoWaySort}
-            />
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-[360px_1fr]">
-              <SettingsPanel
-                settings={effectiveSettings}
-                onChange={updateSettings}
-                bctPrice={bctPrice}
-                connected={connected}
-                accessLevel={user?.accessLevel}
-                apiCashOnHand={user?.moneyOnHand}
-                timing={connected ? (user?.timing ?? null) : null}
-                publicFlightNoTimer={publicFlightNoTimer}
-                publicFlightLabel={publicFlightLabel}
-                publicEtaMinutes={publicEtaMinutes}
-                onPublicEtaChange={setPublicEtaMinutes}
-                manualTravel={manualTravel}
-                onManualTravelChange={setManualTravel}
-              />
-              <FiltersPanel items={items} settings={settings} onChange={updateSettings} />
-            </div>
-          </>
-        ) : (
-          <>
-            <TravelPlanView
-              plan={plan}
-              settings={effectiveSettings}
-              hasActiveFlight={Boolean(effectiveCurrentTravel && effectiveCurrentTravel.status !== 'in_torn')}
-              onToggleOption={updateSettings}
-              onBlacklist={handleBlacklist}
-            />
+        <TravelPlanView
+          plan={plan}
+          settings={effectiveSettings}
+          hasActiveFlight={Boolean(effectiveCurrentTravel && effectiveCurrentTravel.status !== 'in_torn')}
+          betaMode={betaEnabled}
+          outboundBuySource={outboundBuySource}
+          respectCityBuyCap={respectCityBuyCap}
+          onOutboundSourceChange={setOutboundBuySource}
+          onToggleCityCap={() => setRespectCityBuyCap((v) => !v)}
+          onToggleOption={updateSettings}
+          onBlacklist={handleBlacklist}
+        />
 
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-[335px_1fr_390px]">
-              <SettingsPanel
-                settings={effectiveSettings}
-                onChange={updateSettings}
-                bctPrice={bctPrice}
-                connected={connected}
-                accessLevel={user?.accessLevel}
-                apiCashOnHand={user?.moneyOnHand}
-                timing={connected ? (user?.timing ?? null) : null}
-                publicFlightNoTimer={publicFlightNoTimer}
-                publicFlightLabel={publicFlightLabel}
-                publicEtaMinutes={publicEtaMinutes}
-                onPublicEtaChange={setPublicEtaMinutes}
-                manualTravel={manualTravel}
-                onManualTravelChange={setManualTravel}
-              />
-              <FiltersPanel items={items} settings={settings} onChange={updateSettings} />
-              <ItemsPanel
-                items={items}
-                evaluated={plan.evaluatedItems}
-                priceSource={settings.priceSource}
-                applyMarketTax={settings.applyMarketTax}
-                priceOverrides={settings.priceOverrides}
-                onPriceSourceChange={handlePriceSourceChange}
-                onSaveOverrides={handleSaveOverrides}
-                onBlacklist={handleBlacklist}
-              />
-            </div>
-          </>
-        )}
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-[335px_1fr_390px]">
+          <SettingsPanel
+            settings={effectiveSettings}
+            onChange={updateSettings}
+            bctPrice={bctPrice}
+            connected={connected}
+            accessLevel={user?.accessLevel}
+            apiCashOnHand={user?.moneyOnHand}
+            timing={connected ? (user?.timing ?? null) : null}
+            publicFlightNoTimer={publicFlightNoTimer}
+            publicFlightLabel={publicFlightLabel}
+            publicEtaMinutes={publicEtaMinutes}
+            onPublicEtaChange={setPublicEtaMinutes}
+            manualTravel={manualTravel}
+            onManualTravelChange={setManualTravel}
+          />
+          <FiltersPanel items={items} settings={settings} onChange={updateSettings} />
+          <ItemsPanel
+            items={items}
+            evaluated={plan.evaluatedItems}
+            priceSource={settings.priceSource}
+            applyMarketTax={settings.applyMarketTax}
+            priceOverrides={settings.priceOverrides}
+            onPriceSourceChange={handlePriceSourceChange}
+            onSaveOverrides={handleSaveOverrides}
+            onBlacklist={handleBlacklist}
+          />
+        </div>
       </main>
 
       <SiteFooter />

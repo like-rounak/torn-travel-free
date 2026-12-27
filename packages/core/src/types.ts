@@ -279,6 +279,12 @@ export interface PlannedTrip {
   profitPerHour: number;
   roiPercent: number;
   note: string | null;
+  outboundItems?: OutboundBagItem[];
+  outboundCost?: number;
+  outboundRevenue?: number;
+  outboundProfit?: number;
+  noOutboundReason?: string | null;
+  inboundProfit?: number;
   primaryItemId?: number | null;
   predictedStockOnLanding?: number | null;
   worstCaseStockOnLanding?: number | null;
@@ -304,6 +310,8 @@ export interface TravelPlanResult {
   trips: PlannedTrip[];
   summary: {
     totalProfit: number;
+    totalOutboundProfit?: number;
+    totalInboundProfit?: number;
     totalCashTurnover: number;
     peakCashRequired: number;
     totalTrips: number;
@@ -358,6 +366,10 @@ export interface PlannerOptions {
   currentTravel?: CurrentTravelState | null;
   bctPrice?: number;
   timing?: PlayerTimingState | null;
+  /** Optional Travel 2.0 foreign shop catalog enabling outbound two-way trading (BETA). */
+  foreignCatalog?: ForeignSellCatalogItem[];
+  outboundBuySource?: OutboundBuySource;
+  respectCityBuyCap?: boolean;
 }
 
 export type OutboundBuySource =
