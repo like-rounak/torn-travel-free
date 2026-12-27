@@ -1,0 +1,8 @@
+-- Applied cleanly to saqrjdacdiaoebcapvuq as 09_foreign_shop_prices.
+-- Adds:
+--   1. public.market_prices.{city_buy_price, city_buy_shop_name}
+--   2. public.foreign_shop_prices (~233 rows, bounded in-place, public read SELECT, service_role writes)
+--   3. public.upsert_city_shop_prices (extended with city_buy_price)
+--   4. public.upsert_foreign_shop_prices (service_role only, upserts items + foreign_shop_prices)
+--   5. public.v_foreign_sell_catalog (security_invoker = true, joins live current_stocks.cost for Black Market)
+-- See Supabase migration history for full DDL.

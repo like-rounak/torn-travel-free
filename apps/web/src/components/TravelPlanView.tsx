@@ -1,0 +1,734 @@
+'use client';
+
+import { memo, useState } from 'react';
+import { ArrowDownUp, Check, Copy, Download, ExternalLink, EyeOff, Flag, Pill } from 'lucide-react';
+import {
+  tornItemImageUrl,
+  type EvaluatedMarketItem,
+  type PlannedTrip,
+  type PlannerSettings,
+  type StockForecastPoint,
+  type TravelPlanResult,
+} from '@torn-travel/core';
+import { formatClock, formatDurationShort, formatMoney } from '@/lib/format';
+import {
+  CATEGORY_DOT,
+  CATEGORY_TEXT,
+  SRC_BADGE,
+  cashGradeClass,
+  stockColor,
+} from '@/lib/ui-tokens';
+import { CountryFlag } from './CountryFlag';
+
+interface TravelPlanViewProps {
+  plan: TravelPlanResult;
+  settings: PlannerSettings;
+  hasActiveFlight: boolean;
+  onToggleOption: (patch: Partial<Pick<PlannerSettings, 'showStockPrediction' | 'showAlternativeItem'>>) => void;
+  onBlacklist: (itemId: number) => void;
+}
+
+/**
+ * Renders a clipped sawtooth stock-decay & restock forecast curve
+ * spanning `[segStartMin, segEndMin]` in window-offset minutes.
+ */
+function SegmentSawtoothSvg({
+  series,
+  segStartMin,
+  segEndMin,
+  landOffsetMin,
+  landStock,
+  status,
+  height = 48,
+}: {
+  series: StockForecastPoint[];
+  segStartMin: number;
+  segEndMin: number;
+  landOffsetMin: number;
+  landStock: number | null | undefined;
+  status: EvaluatedMarketItem['stockStatus'] | undefined;
+  height?: number;
+}) {
+  if (series.length < 2 || segEndMin <= segStartMin) return null;
+  const maxStock = Math.max(10, ...series.map((p) => p.stock), landStock ?? 0);
+  const span = Math.max(1, segEndMin - segStartMin);
+
+  const xOf = (min: number) => Math.max(0, Math.min(100, ((min - segStartMin) / span) * 100));
+  const yOf = (qty: number) => {
+    const padTop = 6;
+    const padBot = 3;
+    const usable = height - padTop - padBot;
+    return height - padBot - (Math.max(0, qty) / maxStock) * usable;
+  };
+
+  // Sample segment points cleanly including boundary interpolation
+  const pts: Array<{ x: number; y: number }> = [];
+  for (let i = 0; i < series.length; i++) {
+    const p = series[i];
+    if (p.offsetMin < segStartMin) {
+      const next = series[i + 1];
+      if (next && next.offsetMin >= segStartMin) {
+        const frac = (segStartMin - p.offsetMin) / Math.max(0.001, next.offsetMin - p.offsetMin);
+        const interp = p.stock + (next.stock - p.stock) * frac;
+        pts.push({ x: 0, y: yOf(next.isRestock ? p.stock : interp) });
+      }
+      continue;
+    }
+    if (p.offsetMin > segEndMin) {
+      const prev = series[i - 1];
+      if (prev && prev.offsetMin <= segEndMin) {
+        const frac = (segEndMin - prev.offsetMin) / Math.max(0.001, p.offsetMin - prev.offsetMin);
+        const interp = prev.stock + (p.stock - prev.stock) * frac;
+        pts.push({ x: 100, y: yOf(p.isRestock ? prev.stock : interp) });
+      }
+      break;
+    }
+    pts.push({ x: xOf(p.offsetMin), y: yOf(p.stock) });
+  }
+
+  if (pts.length < 2) return null;
+  const poly = pts.map((p) => `${p.x.toFixed(2)},${p.y.toFixed(1)}`).join(' ');
+  const landX = xOf(landOffsetMin);
+  const landY = yOf(landStock ?? 0);
+  const dotColor = stockColor(status, landStock);
+
+  return (
+    <div className="relative w-full" style={{ height }}>
+      <svg viewBox={`0 0 100 ${height}`} preserveAspectRatio="none" className="h-full w-full">
+        <polyline points={poly} fill="none" stroke="#3b82f6" strokeWidth="1.3" vectorEffect="non-scaling-stroke" opacity="0.75" />
+        <line x1={landX} y1={0} x2={landX} y2={height} stroke="#3b82f6" strokeWidth="1" vectorEffect="non-scaling-stroke" opacity="0.8" />
+        <line x1={0} y1={height - 3} x2={100} y2={height - 3} stroke="#20242c" strokeWidth="1" vectorEffect="non-scaling-stroke" />
+      </svg>
+      <div
+        style={{
+          left: `${Math.max(2, Math.min(98, landX))}%`,
+          top: `${Math.max(8, Math.min(92, (landY / height) * 100))}%`,
+          backgroundColor: dotColor,
+        }}
+        className="pointer-events-none absolute h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full ring-2 ring-[#0c0e11]"
+      />
+    </div>
+  );
+}
+
+function PredictionTimeline({
+  plan,
+  settings,
+}: {
+  plan: TravelPlanResult;
+  settings: PlannerSettings;
+}) {
+  const startMs = Date.parse(plan.windowStartIso);
+  const totalMin = Math.max(1, plan.totalWindowMinutes);
+  const activeTrips = plan.trips.filter((t) => t.countryCode && t.currentPhase !== 'returning');
+  if (activeTrips.length === 0) return null;
+
+  const offsetOf = (iso: string) => Math.max(0, Math.min(totalMin, (Date.parse(iso) - startMs) / 60_000));
+  const pctOf = (min: number) => `${((min / totalMin) * 100).toFixed(2)}%`;
+
+  // Assign each trip its horizontal slice for sawtooth rendering (midpoint-split or exact depart→return)
+  const tripSlices = activeTrips.map((t: PlannedTrip) => {
+    const dep = offsetOf(t.departAt);
+    const land = offsetOf(t.landAbroadAt ?? t.departAt);
+    const ret = offsetOf(t.returnAt ?? t.landAbroadAt ?? t.departAt);
+    return { trip: t, dep, land, ret };
+  });
+
+  return (
+    <div className="overflow-x-auto border-b border-[#20242c] bg-[#0c0e11] px-5 py-4">
+      <div className="min-w-[680px]">
+        {/* Top Axis with Flags + Deadline Markers */}
+        <div className="relative mb-2 h-14">
+          {/* Baseline endpoints */}
+          <div className="font-mono-num absolute top-0 left-0 text-[11px] text-[#7c8596]" suppressHydrationWarning>
+            {formatClock(plan.windowStartIso, settings.timeDisplay, settings.clockFormat)}
+          </div>
+          <div className="font-mono-num absolute top-0 right-0 flex items-center gap-1 text-[11px] text-[#7c8596]" suppressHydrationWarning>
+            <Flag className="h-3 w-3" />
+            {formatClock(plan.effectiveEndIso, settings.timeDisplay, settings.clockFormat)}
+          </div>
+
+          {/* Horizontal blue rail */}
+          <div className="absolute right-0 bottom-4 left-0 h-[2px] bg-[#2a3954]" />
+          <div className="absolute bottom-[13px] left-0 h-2 w-2 rounded-full border border-[#4ade80] bg-[#0c0e11]" />
+          <div className="absolute right-0 bottom-[13px] h-2 w-2 rounded-full border border-[#f87171] bg-[#0c0e11]" />
+
+          {/* Deadlines */}
+          {plan.deadlines.map((d) => (
+            <div
+              key={d.key}
+              style={{ left: pctOf(d.offsetMin) }}
+              title={`${d.label} at ${formatClock(d.effectiveAtIso, settings.timeDisplay, settings.clockFormat)}`}
+              className="absolute top-0 bottom-0 -translate-x-1/2"
+            >
+              <div className="flex flex-col items-center">
+                <span className="font-mono-num text-[10px] text-[#4ade80]">
+                  {formatClock(d.effectiveAtIso, settings.timeDisplay, settings.clockFormat)}
+                </span>
+                <Pill className="mt-0.5 h-3 w-3 text-[#4ade80]" />
+              </div>
+              <div className="mx-auto mt-0.5 h-6 w-px bg-[#4ade80]/40" />
+            </div>
+          ))}
+
+          {/* Trip Nodes */}
+          {tripSlices.map(({ trip, land, dep, ret }) => (
+            <div key={trip.tripNumber}>
+              {/* Depart/Return tick dots */}
+              {dep > 0.5 && (
+                <div
+                  style={{ left: pctOf(dep) }}
+                  className="absolute bottom-[13px] h-2 w-2 -translate-x-1/2 rounded-full border border-[#7c8596] bg-[#0c0e11]"
+                />
+              )}
+              {!trip.isOneWayEnd && ret < totalMin - 0.5 && (
+                <div
+                  style={{ left: pctOf(ret) }}
+                  className="absolute bottom-[13px] h-2 w-2 -translate-x-1/2 rounded-full border border-[#7c8596] bg-[#0c0e11]"
+                />
+              )}
+              {/* Flag landing node */}
+              <div
+                style={{ left: pctOf(land) }}
+                title={`#${trip.tripNumber} ${trip.countryName} · lands ${formatClock(trip.landAbroadAt ?? trip.departAt, settings.timeDisplay, settings.clockFormat)}`}
+                className="absolute bottom-[6px] -translate-x-1/2 rounded-full border border-[#3b82f6]/80 bg-[#111317] p-1"
+              >
+                <CountryFlag code={trip.countryCode} size="sm" />
+              </div>
+            </div>
+          ))}
+        </div>
+
+        {/* Per-Trip Prediction Strip */}
+        <div className="relative flex w-full">
+          {tripSlices.map(({ trip, dep, land, ret }) => {
+            const segStart = Math.max(0, dep);
+            const segEnd = Math.max(segStart + 1, Math.min(totalMin, ret));
+            const widthPct = ((segEnd - segStart) / totalMin) * 100;
+            const leftPct = (segStart / totalMin) * 100;
+            const primaryColor = stockColor(trip.predictedStockStatus, trip.predictedStockOnLanding);
+            const primaryId = trip.primaryItemId ?? trip.items[0]?.itemId;
+
+            return (
+              <div
+                key={trip.tripNumber}
+                style={{ position: 'absolute', left: `${leftPct}%`, width: `${Math.max(widthPct, 5)}%` }}
+                className="border-l border-[#1a1d24] px-1"
+              >
+                <div className="flex flex-col items-center text-center">
+                  <div className="font-mono-num text-[11px] text-[#9aa3b2]" suppressHydrationWarning>
+                    {formatClock(trip.landAbroadAt ?? trip.departAt, settings.timeDisplay, settings.clockFormat)}
+                  </div>
+                  {primaryId && (
+                    <img
+                      src={tornItemImageUrl(primaryId)}
+                      alt=""
+                      width={24}
+                      height={24}
+                      className="mt-0.5 h-6 w-6 object-contain"
+                      loading="lazy"
+                      decoding="async"
+                      onError={(ev) => {
+                        (ev.currentTarget as HTMLImageElement).style.display = 'none';
+                      }}
+                    />
+                  )}
+                  <div className="font-mono-num text-[11px] font-medium text-[#4ade80]">
+                    +{formatMoney(trip.profit)}
+                  </div>
+                  <div className="font-mono-num flex items-center gap-1 text-[10px] text-[#7c8596]">
+                    <span className={`h-1.5 w-1.5 rounded-full ${trip.isLiveSnapshot ? 'bg-[#38bdf8]' : 'bg-[#4ade80]'}`} />
+                    <span>
+                      {trip.isLiveSnapshot
+                        ? 'live'
+                        : trip.dataAgeMinutes !== null && trip.dataAgeMinutes !== undefined
+                          ? `${trip.dataAgeMinutes}m`
+                          : 'live'}
+                    </span>
+                  </div>
+                  <div className="font-mono-num text-[11px] font-medium" style={{ color: primaryColor }}>
+                    ~{trip.predictedStockOnLanding !== null && trip.predictedStockOnLanding !== undefined
+                      ? trip.predictedStockOnLanding.toLocaleString()
+                      : '?'}
+                  </div>
+                </div>
+
+                {settings.showStockPrediction && trip.forecastSeries && (
+                  <div className="mt-1">
+                    <SegmentSawtoothSvg
+                      series={trip.forecastSeries}
+                      segStartMin={segStart}
+                      segEndMin={segEnd}
+                      landOffsetMin={land}
+                      landStock={trip.predictedStockOnLanding}
+                      status={trip.predictedStockStatus}
+                      height={48}
+                    />
+                  </div>
+                )}
+
+                {settings.showAlternativeItem && trip.alternativeItem && (
+                  <div className="mt-2 border-t border-[#1c2027] pt-2 text-center">
+                    <div className="mx-auto mb-0.5 flex h-4 w-4 items-center justify-center rounded-full border border-[#282d38] text-[#7c8596]">
+                      <ArrowDownUp className="h-2.5 w-2.5" />
+                    </div>
+                    <img
+                      src={tornItemImageUrl(trip.alternativeItem.itemId)}
+                      alt=""
+                      className="mx-auto h-5 w-5 object-contain opacity-90"
+                      loading="lazy"
+                      onError={(ev) => {
+                        (ev.currentTarget as HTMLImageElement).style.display = 'none';
+                      }}
+                    />
+                    <div className="font-mono-num text-[10px] text-[#4ade80]/90">
+                      +{formatMoney(trip.alternativeItem.profit)}
+                    </div>
+                    <div
+                      className="font-mono-num text-[10px]"
+                      style={{
+                        color: stockColor(
+                          trip.alternativeItem.stockStatus,
+                          trip.alternativeItem.predictedStockOnLanding,
+                        ),
+                      }}
+                    >
+                      ~{trip.alternativeItem.predictedStockOnLanding?.toLocaleString() ?? '?'}
+                    </div>
+                    {settings.showStockPrediction && (
+                      <div className="mt-1">
+                        <SegmentSawtoothSvg
+                          series={trip.alternativeItem.forecastSeries}
+                          segStartMin={segStart}
+                          segEndMin={segEnd}
+                          landOffsetMin={land}
+                          landStock={trip.alternativeItem.predictedStockOnLanding}
+                          status={trip.alternativeItem.stockStatus}
+                          height={30}
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+          {/* Spacer matching absolute children height with extra bottom breathing room */}
+          <div
+            style={{
+              height:
+                (settings.showStockPrediction ? 142 : 88) +
+                (settings.showAlternativeItem ? (settings.showStockPrediction ? 118 : 76) : 0),
+            }}
+          />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export const TravelPlanView = memo(function TravelPlanView({
+  plan,
+  settings,
+  hasActiveFlight,
+  onToggleOption,
+  onBlacklist,
+}: TravelPlanViewProps) {
+  const [copied, setCopied] = useState(false);
+
+  const copyPlan = async () => {
+    const lines = [
+      `torn.travel — ${formatDurationShort(plan.totalWindowMinutes)} (${settings.bagMode === 'mixed' ? 'mixed bag' : 'single item'})`,
+      `Net profit: ${formatMoney(plan.summary.totalProfit)} (${formatMoney(plan.summary.profitPerHour)}/hr) · Trips: ${plan.summary.totalTrips} · Total cash: ${formatMoney(plan.summary.totalCashTurnover)}`,
+      '',
+      ...plan.trips.map((t) => {
+        const itemsText =
+          t.items.length > 0
+            ? t.items.map((i) => `${i.qty}× ${i.itemName}`).join(' + ')
+            : t.currentPhase === 'returning'
+              ? 'Returning to Torn'
+              : 'Empty';
+        const tag = t.isCurrentTrip ? '[NOW] ' : t.isRehab ? '[REHAB] ' : '';
+        return `${t.tripNumber}. ${tag}${t.countryName} — ${itemsText} | ${formatClock(t.departAt, settings.timeDisplay, settings.clockFormat)} → ${formatClock(t.returnAt ?? t.landAbroadAt, settings.timeDisplay, settings.clockFormat)} | carry ${formatMoney(t.totalCashNeeded)} | ${formatMoney(t.profit)}`;
+      }),
+    ];
+    await navigator.clipboard.writeText(lines.join('\n'));
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1600);
+  };
+
+  const downloadCsv = () => {
+    const header = [
+      'Trip',
+      'Phase',
+      'Country',
+      'Items',
+      'TotalQty',
+      'Depart',
+      'LandAbroad',
+      'Return',
+      'PredStockOnLanding',
+      'BctCost',
+      'CashNeeded',
+      'NetProfit',
+      'ROI%',
+    ];
+    const rows = plan.trips.map((t) => [
+      t.tripNumber,
+      t.currentPhase ?? (t.isRehab ? 'rehab' : t.isOneWayEnd ? 'final_one_way' : 'round_trip'),
+      t.countryName,
+      `"${t.items.map((i) => `${i.qty}x ${i.itemName}`).join(' + ').replace(/"/g, '""')}"`,
+      t.totalQty,
+      t.departAt,
+      t.landAbroadAt ?? '',
+      t.returnAt ?? '',
+      t.predictedStockOnLanding ?? '',
+      t.bctCost,
+      t.totalCashNeeded,
+      t.profit,
+      t.roiPercent.toFixed(1),
+    ]);
+    const csv = [header.join(','), ...rows.map((r) => r.join(','))].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `torn-travel-plan-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <section className="rounded-lg border border-[#20242c] bg-[#111317]">
+      {/* Section Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#20242c] px-5 py-3.5">
+        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+          <h1 className="text-[16px] font-semibold tracking-tight text-[#eceef2]">
+            Optimal Travel Plan
+          </h1>
+          <span className="font-mono-num text-[12px] text-[#7c8596]" suppressHydrationWarning>
+            {formatClock(plan.windowStartIso, settings.timeDisplay, settings.clockFormat)} –{' '}
+            {formatClock(plan.effectiveEndIso, settings.timeDisplay, settings.clockFormat)} ·{' '}
+            {formatDurationShort(plan.totalWindowMinutes)} {settings.timeDisplay === 'tct' ? 'TCT' : 'local'}
+          </span>
+          <span className="text-[12px] text-[#7c8596]">
+            {settings.bagMode === 'mixed' ? 'Mixed (current) · single (future)' : 'Single item'}
+            {settings.respectAbroadStock ? ' · stock-aware · ±3% buffer' : ' · unbounded'}
+            {hasActiveFlight ? ' · active flight locked' : ''}
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-4 text-[12px]">
+          <label className="flex cursor-pointer items-center gap-2 text-[#9aa3b2] hover:text-[#eceef2]">
+            <span>Predictions</span>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={settings.showStockPrediction}
+              onClick={() => onToggleOption({ showStockPrediction: !settings.showStockPrediction })}
+              className={`relative h-4 w-7 rounded-full transition ${
+                settings.showStockPrediction ? 'bg-[#3b82f6]' : 'bg-[#282d38]'
+              }`}
+            >
+              <span
+                className={`absolute top-0.5 h-3 w-3 rounded-full bg-white transition ${
+                  settings.showStockPrediction ? 'left-3.5' : 'left-0.5'
+                }`}
+              />
+            </button>
+          </label>
+          <label className="flex cursor-pointer items-center gap-2 text-[#9aa3b2] hover:text-[#eceef2]">
+            <span>Alt item</span>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={settings.showAlternativeItem}
+              onClick={() => onToggleOption({ showAlternativeItem: !settings.showAlternativeItem })}
+              className={`relative h-4 w-7 rounded-full transition ${
+                settings.showAlternativeItem ? 'bg-[#3b82f6]' : 'bg-[#282d38]'
+              }`}
+            >
+              <span
+                className={`absolute top-0.5 h-3 w-3 rounded-full bg-white transition ${
+                  settings.showAlternativeItem ? 'left-3.5' : 'left-0.5'
+                }`}
+              />
+            </button>
+          </label>
+          <button
+            onClick={copyPlan}
+            disabled={plan.trips.length === 0}
+            className="flex items-center gap-1 text-[#9aa3b2] transition hover:text-[#eceef2] disabled:opacity-35"
+          >
+            {copied ? <Check className="h-3.5 w-3.5 text-[#4ade80]" /> : <Copy className="h-3.5 w-3.5" />}
+            <span>{copied ? 'Copied' : 'Copy'}</span>
+          </button>
+          <button
+            onClick={downloadCsv}
+            disabled={plan.trips.length === 0}
+            className="flex items-center gap-1 text-[#9aa3b2] transition hover:text-[#eceef2] disabled:opacity-35"
+          >
+            <Download className="h-3.5 w-3.5" />
+            <span>CSV</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Clean 3-Card Hairline KPI Strip */}
+      <div className="grid grid-cols-3 divide-x divide-[#20242c] border-b border-[#20242c]">
+        <div className="px-3 py-3 sm:px-5 sm:py-3.5">
+          <div className="text-[11px] text-[#7c8596] sm:text-[12px]">Net profit</div>
+          <div className="font-mono-num mt-0.5 text-[16px] font-semibold text-[#4ade80] sm:text-xl">
+            {formatMoney(plan.summary.totalProfit)}
+          </div>
+        </div>
+        <div className="px-3 py-3 sm:px-5 sm:py-3.5">
+          <div className="text-[11px] text-[#7c8596] sm:text-[12px]">Rate / hr</div>
+          <div className="font-mono-num mt-0.5 text-[16px] font-semibold text-[#eceef2] sm:text-xl">
+            {formatMoney(plan.summary.profitPerHour)}
+          </div>
+        </div>
+        <div className="px-3 py-3 sm:px-5 sm:py-3.5">
+          <div className="text-[11px] text-[#7c8596] sm:text-[12px]">Total cash</div>
+          <div className="font-mono-num mt-0.5 text-[16px] font-semibold text-[#eceef2] sm:text-xl">
+            {formatMoney(plan.summary.totalCashTurnover)}
+          </div>
+        </div>
+      </div>
+
+      {/* Inspired Stock Prediction Timeline */}
+      {plan.trips.length > 0 && (settings.showStockPrediction || settings.showAlternativeItem) && (
+        <PredictionTimeline plan={plan} settings={settings} />
+      )}
+
+      {/* Trip Ledger (mobile cards + desktop table) */}
+      {plan.trips.length === 0 ? (
+        <div className="px-5 py-12 text-center text-[13px] text-[#7c8596]">
+          No profitable trips fit this window, energy/nerve cap, cash limit, or filter set. Try widening E/N waste, raising Max. cash per trip, or toggling abroad stock.
+        </div>
+      ) : (
+        <>
+          <div className="divide-y divide-[#1a1d24] md:hidden">
+            {plan.trips.map((trip) => (
+              <div
+                key={trip.tripNumber}
+                className={`px-4 py-3.5 ${trip.isCurrentTrip ? 'bg-[#3b82f6]/[0.05]' : ''}`}
+              >
+                <div className="mb-1.5 flex items-start justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-mono-num text-[12px] text-[#677080]">{trip.tripNumber}</span>
+                    <CountryFlag code={trip.countryCode} size="md" />
+                    <span className="font-medium text-[#eceef2]">{trip.countryName}</span>
+                    {trip.isCurrentTrip && (
+                      <span className="rounded bg-[#3b82f6]/15 px-1.5 py-0.5 text-[10px] font-medium text-[#93c5fd]">
+                        {trip.currentPhase === 'in_abroad'
+                          ? 'Abroad'
+                          : trip.currentPhase === 'returning'
+                            ? 'Returning'
+                            : 'In flight'}
+                      </span>
+                    )}
+                    {trip.isRehab && (
+                      <span className="rounded bg-[#f87171]/15 px-1.5 py-0.5 text-[10px] font-medium text-[#fca5a5]">
+                        Rehab
+                      </span>
+                    )}
+                  </div>
+                  <div className="font-mono-num shrink-0 text-right">
+                    <div className={trip.profit > 0 ? 'text-[14px] font-semibold text-[#4ade80]' : 'text-[13px] text-[#7c8596]'}>
+                      {trip.profit > 0 ? `+${formatMoney(trip.profit)}` : '—'}
+                    </div>
+                    {trip.profit > 0 && (
+                      <div className="text-[11px] text-[#7c8596]">{formatMoney(trip.profitPerHour)}/hr</div>
+                    )}
+                  </div>
+                </div>
+                <div className="mb-1.5 flex items-center justify-between pl-4 text-[11px] text-[#7c8596]" suppressHydrationWarning>
+                  <span className="font-mono-num">
+                    {formatClock(trip.departAt, settings.timeDisplay, settings.clockFormat)} →{' '}
+                    {formatClock(trip.returnAt ?? trip.landAbroadAt, settings.timeDisplay, settings.clockFormat)} ·{' '}
+                    {formatDurationShort(trip.durationMinutes)}
+                  </span>
+                  <span className={`font-mono-num ${cashGradeClass(trip.totalCashNeeded, trip.isCurrentTrip)}`}>
+                    {trip.totalCashNeeded > 0 ? formatMoney(trip.totalCashNeeded) : '—'}
+                  </span>
+                </div>
+                {trip.items.length > 0 && (
+                  <div className="flex flex-col gap-0.5 pl-4 text-[12px]">
+                    {trip.items.map((bi) => (
+                      <div key={bi.itemId} className="flex items-center gap-1.5">
+                        <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${CATEGORY_DOT[bi.category]}`} />
+                        <span className="font-mono-num text-[#9aa3b2]">{bi.qty}×</span>
+                        <span className={CATEGORY_TEXT[bi.category]}>{bi.itemName}</span>
+                        {bi.usedBonusSlot && <span className="font-mono-num text-[10px] text-[#7c8596]">+5</span>}
+                        {bi.resolvedSellSource && (
+                          <span className={`text-[10px] font-medium ${SRC_BADGE[bi.resolvedSellSource].cls}`}>
+                            {SRC_BADGE[bi.resolvedSellSource].label}
+                          </span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {trip.tripNumber === 1 && !trip.isCurrentTrip && (
+                  <div className="mt-1.5 pl-4">
+                    <a
+                      href="https://www.torn.com/page.php?sid=travel"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 text-[11px] text-[#93c5fd] hover:underline"
+                    >
+                      <span>Open Torn travel</span>
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+
+          <div className="hidden overflow-x-auto md:block">
+          <table className="w-full min-w-[700px] text-left text-[13px]">
+            <thead className="border-b border-[#1c2027] text-[12px] text-[#7c8596]">
+              <tr>
+                <th className="w-12 px-5 py-2.5 font-normal whitespace-nowrap">#</th>
+                <th className="px-3 py-2.5 font-normal whitespace-nowrap">Destination</th>
+                <th className="px-3 py-2.5 font-normal whitespace-nowrap">Schedule</th>
+                <th className="px-3 py-2.5 font-normal whitespace-nowrap">Load</th>
+                <th className="px-3 py-2.5 text-right font-normal whitespace-nowrap">Carry cash</th>
+                <th className="px-5 py-2.5 text-right font-normal whitespace-nowrap">Profit</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#1a1d24]">
+              {plan.trips.map((trip) => (
+                <tr
+                  key={trip.tripNumber}
+                  className={`group transition hover:bg-[#16191f]/70 ${
+                    trip.isCurrentTrip ? 'bg-[#3b82f6]/[0.05]' : ''
+                  }`}
+                >
+                  <td className="font-mono-num px-5 py-3 align-top text-[#7c8596]">
+                    {trip.tripNumber}
+                  </td>
+                  <td className="px-3 py-3 align-top whitespace-nowrap">
+                    <div className="flex items-center gap-2">
+                      <CountryFlag code={trip.countryCode} size="md" />
+                      <span className="font-medium text-[#eceef2]">{trip.countryName}</span>
+                      {trip.isCurrentTrip && (
+                        <span className="rounded bg-[#3b82f6]/15 px-1.5 py-0.5 text-[11px] font-medium text-[#93c5fd]">
+                          {trip.currentPhase === 'in_abroad'
+                            ? 'Abroad'
+                            : trip.currentPhase === 'returning'
+                              ? 'Returning'
+                              : 'In flight'}
+                        </span>
+                      )}
+                      {trip.isRehab && (
+                        <span className="rounded bg-[#f87171]/15 px-1.5 py-0.5 text-[11px] font-medium text-[#fca5a5]">
+                          Rehab
+                        </span>
+                      )}
+                      {trip.isOneWayEnd && (
+                        <span className="rounded bg-[#232730] px-1.5 py-0.5 text-[11px] text-[#9aa3b2]">
+                          1-way
+                        </span>
+                      )}
+                      {trip.tripNumber === 1 && !trip.isCurrentTrip && (
+                        <a
+                          href="https://www.torn.com/page.php?sid=travel"
+                          target="_blank"
+                          rel="noreferrer"
+                          title="Open Torn travel agency"
+                          className="inline-flex items-center gap-0.5 text-[11px] text-[#93c5fd] hover:underline"
+                        >
+                          <span>Go</span>
+                          <ExternalLink className="h-3 w-3" />
+                        </a>
+                      )}
+                    </div>
+                    {trip.note && (
+                      <div className="mt-0.5 pl-7 text-[11px] text-[#7c8596]">{trip.note}</div>
+                    )}
+                  </td>
+                  <td className="font-mono-num px-3 py-3 align-top whitespace-nowrap text-[#9aa3b2]" suppressHydrationWarning>
+                    <div>
+                      {formatClock(trip.departAt, settings.timeDisplay, settings.clockFormat)}
+                      <span className="mx-1 text-[#4c5463]">→</span>
+                      <span className="text-[#eceef2]">
+                        {formatClock(
+                          trip.returnAt ?? trip.landAbroadAt,
+                          settings.timeDisplay,
+                          settings.clockFormat,
+                        )}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-[#7c8596]">
+                      {formatDurationShort(trip.durationMinutes)}
+                      {trip.landAbroadAt && !trip.isOneWayEnd && trip.currentPhase !== 'in_abroad'
+                        ? ` · land ${formatClock(trip.landAbroadAt, settings.timeDisplay, settings.clockFormat)}`
+                        : ''}
+                    </div>
+                  </td>
+                  <td className="px-3 py-3 align-top">
+                    {trip.items.length === 0 ? (
+                      <span className="text-[#7c8596]">—</span>
+                    ) : (
+                      <div className="flex flex-col gap-0.5">
+                        {trip.items.map((bi) => (
+                          <div
+                            key={bi.itemId}
+                            title={`Buy ${formatMoney(bi.buyCost)} → Sell ${formatMoney(bi.sellPrice)} · Profit ${formatMoney(bi.profit)}${bi.stockNote ? ` · ${bi.stockNote}` : ''}`}
+                            className="inline-flex items-center gap-1.5 whitespace-nowrap"
+                          >
+                            <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${CATEGORY_DOT[bi.category]}`} />
+                            <span className="font-mono-num text-[#9aa3b2]">{bi.qty}×</span>
+                            <span className={CATEGORY_TEXT[bi.category]}>{bi.itemName}</span>
+                            {bi.usedBonusSlot && (
+                              <span className="font-mono-num text-[11px] text-[#7c8596]">+5</span>
+                            )}
+                            {bi.resolvedSellSource && (
+                              <span className={`text-[10px] font-medium ${SRC_BADGE[bi.resolvedSellSource].cls}`}>
+                                {SRC_BADGE[bi.resolvedSellSource].label}
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => onBlacklist(bi.itemId)}
+                              title={`Blacklist ${bi.itemName}`}
+                              className="opacity-0 transition group-hover:opacity-100 text-[#677080] hover:text-[#f87171]"
+                            >
+                              <EyeOff className="h-3 w-3" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </td>
+                  <td className="font-mono-num px-3 py-3 text-right align-top whitespace-nowrap">
+                    <div className={cashGradeClass(trip.totalCashNeeded, trip.isCurrentTrip)}>
+                      {trip.totalCashNeeded > 0 ? formatMoney(trip.totalCashNeeded) : '—'}
+                    </div>
+                    {trip.bctCost > 0 && (
+                      <div className="mt-0.5 text-[11px] text-[#7c8596]">incl. BCT {formatMoney(trip.bctCost)}</div>
+                    )}
+                  </td>
+                  <td className="font-mono-num px-5 py-3 text-right align-top whitespace-nowrap">
+                    <div className={trip.profit > 0 ? 'font-medium text-[#4ade80]' : 'text-[#7c8596]'}>
+                      {trip.profit > 0 ? `+${formatMoney(trip.profit)}` : '—'}
+                    </div>
+                    {trip.profit > 0 && (
+                      <div className="text-[11px] text-[#7c8596]">
+                        {formatMoney(trip.profitPerHour)}/hr
+                      </div>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          </div>
+        </>
+      )}
+    </section>
+  );
+});

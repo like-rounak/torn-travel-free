@@ -1,0 +1,620 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import {
+  DEFAULT_PLANNER_SETTINGS,
+  computeDeadlines,
+  computeMaxRoundTripMinutes,
+  computeTwoWayTradePlan,
+  decryptApiKey,
+  encryptApiKey,
+  extractDestinationFromStatus,
+  generateStockForecastSeries,
+  generateTravelPlan,
+  getEffectiveCapacity,
+  getOneWayFlightMinutes,
+  mergeStockSources,
+  normalizeWeav3rPrices,
+  parseTornProfileStatus,
+  predictStockAtTime,
+  resolveEffectiveSellPrice,
+} from '@torn-travel/core';
+import type { TravelMarketItem } from '@torn-travel/core';
+
+function makeItem(overrides: Partial<TravelMarketItem>): TravelMarketItem {
+  return {
+    country_code: 'sou',
+    country_name: 'South Africa',
+    country_short_name: 'South Africa',
+    country_tier: 3,
+    flag_emoji: '',
+    standard_min: 281,
+    airstrip_min: 197,
+    private_min: 141,
+    business_min: 85,
+    flight_fee: 1000,
+    country_sort_order: 11,
+    item_id: 206,
+    item_name: 'Xanax',
+    category: 'drug',
+    is_contraband: false,
+    stock: 10,
+    cost: 750000,
+    source: 'merged',
+    source_updated_at: new Date().toISOString(),
+    next_restock_at: null,
+    last_changed_at: new Date().toISOString(),
+    stock_updated_at: new Date().toISOString(),
+    market_price: 850000,
+    bazaar_average: null,
+    lowest_price: null,
+    total_bazaars: 15,
+    price_updated_at: new Date().toISOString(),
+    avg_drain_per_min: 0,
+    avg_restock_qty: 200,
+    avg_restock_interval_min: 180,
+    last_restock_at: null,
+    last_sellout_at: null,
+    predicted_next_restock_at: null,
+    predicted_sellout_at: null,
+    restock_samples: 3,
+    drain_samples: 5,
+    confidence: 0.7,
+    ...overrides,
+  };
+}
+
+describe('flight times & capacity', () => {
+  it('matches Torn travel durations and mailing book -25% discount', () => {
+    assert.equal(getOneWayFlightMinutes('uae', 'business', false), 77);
+    assert.equal(getOneWayFlightMinutes('swi', 'business', false), 50);
+    assert.equal(getOneWayFlightMinutes('uae', 'business', true), 58);
+  });
+
+  it('adds +5 company bonus exclusively to matching category', () => {
+    assert.equal(getEffectiveCapacity(28, 'plushie', 'plushies'), 33);
+    assert.equal(getEffectiveCapacity(28, 'flower', 'plushies'), 28);
+    assert.equal(getEffectiveCapacity(28, 'flower', 'flowers'), 33);
+  });
+});
+
+describe('mixed-bag & current-flight planner', () => {
+  const now = Date.parse('2026-12-27T10:00:00.000Z');
+  const items: TravelMarketItem[] = [
+    makeItem({ item_id: 206, item_name: 'Xanax', category: 'drug', stock: 10, cost: 750000, market_price: 850000 }),
+    makeItem({ item_id: 281, item_name: 'Lion Plushie', category: 'plushie', stock: 500, cost: 400, market_price: 60000 }),
+    makeItem({ item_id: 282, item_name: 'African Violet', category: 'flower', stock: 500, cost: 2000, market_price: 60000 }),
+    makeItem({
+      country_code: 'swi',
+      country_name: 'Switzerland',
+      country_short_name: 'Switzerland',
+      country_tier: 2,
+      standard_min: 166,
+      airstrip_min: 116,
+      private_min: 83,
+      business_min: 50,
+      item_id: 273,
+      item_name: 'Chamois Plushie',
+      category: 'plushie',
+      stock: 400,
+      cost: 400,
+      market_price: 20000,
+    }),
+  ];
+
+  it('packs multiple item types + exclusive +5 flower shop slots ONLY on current active trip', () => {
+    const plan = generateTravelPlan(
+      items,
+      {
+        ...DEFAULT_PLANNER_SETTINGS,
+        capacity: 28,
+        companySpecial: 'flowers',
+        bagMode: 'mixed',
+        travelMethod: 'business',
+        autoShiftHours: 8,
+        preferredEndLocation: 'abroad',
+        enabledCountries: ['sou'],
+        respectAbroadStock: true,
+      },
+      now,
+      {
+        currentTravel: {
+          status: 'flying_to',
+          countryCode: 'sou',
+          countryName: 'South Africa',
+          timeLeftMinutes: 20,
+          arrivesAtIso: new Date(now + 20 * 60_000).toISOString(),
+        },
+      },
+    );
+    const first = plan.trips[0];
+    assert.ok(first);
+    const xanax = first.items.find((i) => i.itemId === 206);
+    const lion = first.items.find((i) => i.itemId === 281);
+    const violet = first.items.find((i) => i.itemId === 282);
+    assert.equal(xanax?.qty, 10); // takes all 10 Xanax ($100k unit profit)
+    assert.equal(lion?.qty, 18); // fills remaining 18 general slots ($59.6k unit profit)
+    assert.equal(violet?.qty, 5); // fills 5 exclusive flower shop bonus slots ($58k unit profit)
+    assert.equal(first.totalQty, 33); // 28 general + 5 flower bonus!
+
+    // Future predicted trips stay strictly single-item even when bagMode is 'mixed'
+    const futureTrips = plan.trips.slice(1);
+    assert.ok(futureTrips.length >= 1);
+    for (const ft of futureTrips) {
+      assert.equal(ft.items.length, 1);
+    }
+  });
+
+  it('respects single item mode', () => {
+    const plan = generateTravelPlan(
+      items,
+      {
+        ...DEFAULT_PLANNER_SETTINGS,
+        capacity: 28,
+        bagMode: 'single',
+        travelMethod: 'business',
+        autoShiftHours: 3,
+        preferredEndLocation: 'abroad',
+        enabledCountries: ['sou'],
+        respectAbroadStock: true,
+      },
+      now,
+    );
+    assert.equal(plan.trips[0]?.items.length, 1);
+    assert.equal(plan.trips[0]?.items[0].itemId, 281); // 28 × $59.6k beats 10 × $100k
+    assert.equal(plan.trips[0]?.items[0].resolvedSellSource, 'market_price');
+  });
+
+  it('starts from active in-flight destination and uses cashOnHand', () => {
+    const plan = generateTravelPlan(
+      items,
+      {
+        ...DEFAULT_PLANNER_SETTINGS,
+        capacity: 28,
+        bagMode: 'mixed',
+        travelMethod: 'business',
+        cashOnHand: 3_000_000, // Only enough cash for 4 Xanax ($3M) or 3 Xanax + cheap plushies!
+        autoShiftHours: 6,
+      },
+      now,
+      {
+        currentTravel: {
+          status: 'flying_to',
+          countryCode: 'sou',
+          countryName: 'South Africa',
+          timeLeftMinutes: 20,
+          arrivesAtIso: new Date(now + 20 * 60_000).toISOString(),
+        },
+      },
+    );
+    const first = plan.trips[0];
+    assert.equal(first.isCurrentTrip, true);
+    assert.equal(first.countryCode, 'sou');
+    assert.ok(first.totalCashNeeded <= 3_000_000);
+    // Anchored mixed-bag beats buying 4 Xanax ($400k profit): 3 Xanax ($300k) + 25 Lion ($1.49M) = $1.79M!
+    assert.ok(first.profit > 1_500_000);
+  });
+
+  it('handles returning to Torn by waiting before departing again', () => {
+    const plan = generateTravelPlan(
+      items,
+      { ...DEFAULT_PLANNER_SETTINGS, travelMethod: 'business', autoShiftHours: 6 },
+      now,
+      {
+        currentTravel: {
+          status: 'returning',
+          countryCode: 'swi',
+          countryName: 'Switzerland',
+          timeLeftMinutes: 30,
+          arrivesAtIso: new Date(now + 30 * 60_000).toISOString(),
+        },
+      },
+    );
+    assert.equal(plan.trips[0].currentPhase, 'returning');
+    assert.equal(plan.trips[0].totalQty, 0);
+    assert.equal(plan.trips[1]?.isCurrentTrip, false);
+  });
+
+  it('deducts live BCT cost when deductBctCost is enabled', () => {
+    const without = generateTravelPlan(
+      [items[1]],
+      { ...DEFAULT_PLANNER_SETTINGS, travelMethod: 'business', deductBctCost: false, autoShiftHours: 4, enabledCountries: ['sou'], respectAbroadStock: false },
+      now,
+      { bctPrice: 6_000_000 },
+    );
+    const withBct = generateTravelPlan(
+      [items[1]],
+      { ...DEFAULT_PLANNER_SETTINGS, travelMethod: 'business', deductBctCost: true, autoShiftHours: 4, enabledCountries: ['sou'], respectAbroadStock: false },
+      now,
+      { bctPrice: 6_000_000 },
+    );
+    assert.ok(without.trips.length >= 1);
+    assert.equal(withBct.trips.length, 0); // $1.67M trip profit < $6M BCT cost!
+  });
+});
+
+describe('normalizer, perks parser & crypto', () => {
+  it('merges Prombot and YATA preserving nextRestock', () => {
+    const merged = mergeStockSources(
+      { stocks: { mex: { update: 100, stocks: [{ id: 258, name: 'Jaguar Plushie', quantity: 50, cost: 10000, nextRestock: '2026-12-27T12:00:00.000Z' }] } } },
+      { stocks: { mex: { update: 150, stocks: [{ id: 258, name: 'Jaguar Plushie', quantity: 30, cost: 10000 }] } } },
+    );
+    assert.equal(merged.length, 1);
+    assert.equal(merged[0].stock, 30);
+    assert.equal(merged[0].next_restock_at, '2026-12-27T12:00:00.000Z');
+  });
+
+  it('skips non-positive Weav3r IDs', () => {
+    const prices = normalizeWeav3rPrices({ items: [{ item_id: -3, item_name: 'Bunker Bucks', market_price: 10 }, { item_id: 206, item_name: 'Xanax', market_price: 850000 }] });
+    assert.equal(prices.length, 1);
+  });
+
+  it('auto-detects capacity, company special, mailing book, and flying status from Torn perks', () => {
+    assert.equal(extractDestinationFromStatus('Returning to Torn from Cayman Islands'), 'Cayman Islands');
+    const parsed = parseTornProfileStatus({
+      player_id: 42,
+      name: 'Alice',
+      property: 'Private Island',
+      money_onhand: 12_500_000,
+      status: { state: 'Traveling', description: 'Traveling to South Africa' },
+      travel: { destination: 'South Africa', time_left: 900, method: 'Airstrip' },
+      property_perks: ['+ 5 travel item capacity'],
+      faction_perks: ['+ 10 maximum traveling capacity'],
+      enhancer_perks: ['+ 3 maximum traveling capacity'],
+      job_perks: ['+ 5 travel item capacity for plushies'],
+      book_perks: ['-25% travel time'],
+    });
+    assert.equal(parsed.capacityHint, 28);
+    assert.equal(parsed.companySpecialHint, 'plushies');
+    assert.equal(parsed.mailingBookHint, true);
+    assert.equal(parsed.currentTravel.status, 'flying_to');
+    assert.equal(parsed.currentTravel.countryCode, 'sou');
+    assert.equal(parsed.currentTravel.timeLeftMinutes, 15);
+    assert.equal(parsed.moneyOnHand, 12_500_000);
+
+    // Travel 2.0 standard player (no airstrip): base capacity is 10, not 5
+    const starter = parseTornProfileStatus({
+      player_id: 99,
+      name: 'Newbie',
+      status: { state: 'Okay', description: 'Okay' },
+      faction_perks: ['+ 1 travel item capacity'],
+    });
+    assert.equal(starter.capacityHint, 11);
+
+    // WLT stock block shares PI airstrip's +5 cap tier (10 base -> 15)
+    const wlt = parseTornProfileStatus({
+      player_id: 100,
+      name: 'WltUser',
+      status: { state: 'Okay', description: 'Okay' },
+      stock_perks: ['Wind Lines Travel (free private jet)'],
+      enhancer_perks: ['+ 3 travel items (Large Suitcase)'],
+    });
+    assert.equal(wlt.capacityHint, 18);
+    assert.equal(wlt.travelMethodHint, 'private');
+  });
+
+  it('matches live Torn perk strings and Traveling from Torn to X descriptions', () => {
+    assert.equal(extractDestinationFromStatus('Traveling from Torn to China'), 'China');
+    assert.equal(extractDestinationFromStatus('Traveling from China to Torn'), 'China');
+    const pub = parseTornProfileStatus({
+      player_id: 7,
+      name: 'Bob',
+      property: 'Private Island',
+      status: { state: 'Traveling', description: 'Traveling from Torn to China' },
+    });
+    assert.equal(pub.destinationCode, 'chi');
+    assert.equal(pub.currentTravel.status, 'flying_to');
+    assert.equal(pub.hasExactTimer, false);
+    assert.equal(pub.travelMethodHint, 'airstrip');
+
+    const full = parseTornProfileStatus({
+      player_id: 7,
+      name: 'Bob',
+      property: 'Private Island',
+      money_onhand: 250_000,
+      status: { state: 'Traveling', description: 'Traveling from Torn to China' },
+      travel: { destination: 'China', method: 'Airstrip', time_left: 3600 },
+      property_perks: ['+ Access to airstrip'],
+      faction_perks: ['+ 9 travel item capacity'],
+      job_perks: ['+ 2 travel item capacity'],
+      enhancer_perks: ['+ 3 travel items (Large Suitcase)'],
+    });
+    assert.equal(full.capacityHint, 29);
+    assert.equal(full.hasExactTimer, true);
+    assert.equal(full.travelMethodHint, 'airstrip');
+
+    const ret = parseTornProfileStatus({
+      player_id: 7,
+      name: 'Bob',
+      status: { state: 'Traveling', description: 'Traveling from China to Torn' },
+      travel: { destination: 'Torn', method: 'Airstrip', time_left: 600 },
+    });
+    assert.equal(ret.currentTravel.status, 'returning');
+    assert.equal(ret.currentTravel.countryCode, 'chi');
+  });
+
+  it('round-trips AES-256-GCM encryption', async () => {
+    const secret = 'test-encryption-secret-32-chars-minimum!';
+    const enc = await encryptApiKey('MyTornKey12345', secret);
+    assert.equal(await decryptApiKey(enc, secret), 'MyTornKey12345');
+  });
+});
+
+describe('sawtooth predictions, deadlines & E/N waste limits', () => {
+  const now = Date.parse('2026-12-27T12:00:00.000Z');
+  const sharkFin = makeItem({
+    country_code: 'haw',
+    country_name: 'Hawaii',
+    country_short_name: 'Hawaii',
+    item_id: 241,
+    item_name: 'Shark Fin',
+    category: 'other',
+    stock: 0,
+    cost: 21834,
+    market_price: 62119,
+    avg_restock_qty: 4500,
+    avg_restock_interval_min: 62,
+    avg_stock_duration_min: 23,
+    avg_drain_per_min: 200,
+    last_restock_at: new Date(now - 30 * 60_000).toISOString(),
+    predicted_next_restock_at: new Date(now + 32 * 60_000).toISOString(),
+    cycle_samples: 8,
+  });
+
+  it('forecasts multi-cycle sawtooth restocks and decay curves', () => {
+    // At +35m (3m after restock), ~4500 - 3*200 = 3900
+    const p1 = predictStockAtTime(sharkFin, now + 35 * 60_000, now);
+    assert.equal(p1.stock, 3900);
+    assert.equal(p1.status, 'predicted_restock');
+    // At +55m (23m after restock), sold out (0)
+    const p2 = predictStockAtTime(sharkFin, now + 55 * 60_000, now);
+    assert.equal(p2.stock, 0);
+    // At +97m (3m after 2nd cycle restock at +94m), ~3900 again!
+    const p3 = predictStockAtTime(sharkFin, now + 97 * 60_000, now);
+    assert.equal(p3.stock, 3900);
+
+    const series = generateStockForecastSeries(sharkFin, now, now + 180 * 60_000, now);
+    const jumps = series.filter((pt) => pt.isRestock);
+    assert.ok(jumps.length >= 2);
+    assert.equal(jumps[0].stock, 4500);
+  });
+
+  it('computes natural E/N waste cap and deadline leeway', () => {
+    const cap = computeMaxRoundTripMinutes(
+      { ...DEFAULT_PLANNER_SETTINGS, wasteEnergyLimit: 0, wasteNerveLimit: 0 },
+      { energyMax: 150, energyIncrement: 5, energyIntervalSec: 600, nerveMax: 55, nerveIncrement: 1, nerveIntervalSec: 300, isDonator: true },
+    );
+    assert.equal(cap, 275); // 55 * 5m = 04:35h!
+
+    const deadlines = computeDeadlines(
+      {
+        ...DEFAULT_PLANNER_SETTINGS,
+        returnBefore: {
+          ...DEFAULT_PLANNER_SETTINGS.returnBefore,
+          drug: { enabled: true, leewayMinutes: 15 },
+        },
+      },
+      { drugCooldownSec: 7200 },
+      now,
+      now + 12 * 3600_000,
+    );
+    assert.equal(deadlines.length, 1);
+    assert.equal(deadlines[0].offsetMin, 135); // 120m + 15m leeway
+  });
+
+  it('prioritizes City Shop and Flight Club in auto mode and applies tax only to Market', () => {
+    const iv = makeItem({
+      item_id: 358,
+      item_name: 'Raw Ivory',
+      market_price: 72_000, // 72k * 0.95 = 68,400 net
+      bazaar_average: 69_000,
+      trader_price: 69_500,
+      city_shop_price: 70_000,
+    });
+    const r1 = resolveEffectiveSellPrice(iv, 'auto', true);
+    assert.equal(r1.resolvedSource, 'city_shop');
+    assert.equal(r1.effectivePrice, 70_000);
+
+    const fc = makeItem({
+      item_id: 281,
+      item_name: 'Lion Plushie',
+      market_price: 60_000, // 60k * 0.95 = 57,000 net
+      bazaar_average: 56_000,
+      flightclub_price: 57_000,
+    });
+    const r2 = resolveEffectiveSellPrice(fc, 'auto', true);
+    assert.equal(r2.resolvedSource, 'flightclub');
+    assert.equal(r2.effectivePrice, 57_000);
+  });
+
+  it('uses live stock when almost landed and blocks future trips that sell out within +3% flight variance', () => {
+    const fastDrain = makeItem({
+      country_code: 'sou',
+      item_id: 206,
+      item_name: 'Xanax',
+      stock: 500,
+      avg_drain_per_min: 6, // nominal 85m -> 500 - 510 -> 0; at 80m -> 20 left, +3% (83m) -> 2 left
+      avg_restock_interval_min: null,
+      predicted_next_restock_at: null,
+      cost: 750_000,
+      market_price: 860_000,
+    });
+    // Almost landed (5m left): uses present LIVE stock (500), ignoring decay
+    const livePlan = generateTravelPlan(
+      [fastDrain],
+      { ...DEFAULT_PLANNER_SETTINGS, travelMethod: 'business', capacity: 28, autoShiftHours: 3, respectAbroadStock: true },
+      now,
+      { currentTravel: { status: 'flying_to', countryCode: 'sou', countryName: 'South Africa', timeLeftMinutes: 5, arrivesAtIso: new Date(now + 5 * 60_000).toISOString() } },
+    );
+    assert.equal(livePlan.trips[0]?.isLiveSnapshot, true);
+    assert.equal(livePlan.trips[0]?.predictedStockOnLanding, 500);
+
+    // Future trip where nominal 85m leaves 10 items, but +3% (88m) leaves 0 -> must NOT be suggested!
+    const borderline = makeItem({
+      country_code: 'sou',
+      item_id: 206,
+      item_name: 'Xanax',
+      stock: 860,
+      avg_drain_per_min: 10, // at 85m: 10 left; at 85 + ceil(85*0.03)=88m: -20 -> 0!
+      avg_restock_interval_min: null,
+      predicted_next_restock_at: null,
+      cost: 750_000,
+      market_price: 860_000,
+    });
+    const futurePlan = generateTravelPlan(
+      [borderline],
+      { ...DEFAULT_PLANNER_SETTINGS, travelMethod: 'business', capacity: 28, autoShiftHours: 3, preferredEndLocation: 'abroad', enabledCountries: ['sou'], respectAbroadStock: true },
+      now,
+    );
+    assert.equal(futurePlan.trips.length, 0);
+  });
+});
+
+describe('BETA two-way live trading solver', () => {
+  const now = Date.parse('2026-12-27T12:00:00.000Z');
+  const travelItems: TravelMarketItem[] = [
+    makeItem({
+      country_code: 'uni',
+      country_name: 'United Kingdom',
+      country_short_name: 'UK',
+      item_id: 266,
+      item_name: 'Nessie Plushie',
+      category: 'plushie',
+      stock: 500,
+      cost: 200,
+      market_price: 50_000,
+      bazaar_average: 50_000,
+    }),
+    makeItem({
+      country_code: 'uni',
+      country_name: 'United Kingdom',
+      country_short_name: 'UK',
+      item_id: 206,
+      item_name: 'Xanax',
+      category: 'drug',
+      stock: 0, // Out of stock live — inbound must ignore it even with restock stats!
+      cost: 920_000, // Live Black Market sellback!
+      market_price: 865_000,
+      avg_restock_qty: 200,
+      predicted_next_restock_at: new Date(now + 5 * 60_000).toISOString(),
+    }),
+    makeItem({
+      country_code: 'mex',
+      country_name: 'Mexico',
+      country_short_name: 'Mexico',
+      item_id: 258,
+      item_name: 'Jaguar Plushie',
+      category: 'plushie',
+      stock: 400,
+      cost: 10_000,
+      market_price: 15_000,
+      bazaar_average: 15_000,
+    }),
+  ];
+
+  const foreignCatalog = [
+    {
+      country_code: 'uni' as const,
+      country_name: 'United Kingdom',
+      item_id: 206,
+      item_name: 'Xanax',
+      category: 'drug' as const,
+      shop_name: 'Black Market',
+      is_black_market: true,
+      shop_buy_price: 917_000,
+      static_sell_price: 917_000,
+      live_cost: 920_000, // live overrides static!
+      live_stock: 0,
+      market_price: 865_000,
+      bazaar_average: 862_000,
+      lowest_price: 860_000,
+      city_buy_price: null,
+      city_buy_shop_name: null,
+      market_updated_at: null,
+      bazaar_updated_at: null,
+      catalog_updated_at: new Date(now).toISOString(),
+    },
+    {
+      country_code: 'haw' as const,
+      country_name: 'Hawaii',
+      item_id: 419, // Small Suitcase — MUST be excluded!
+      item_name: 'Small Suitcase',
+      category: 'other' as const,
+      shop_name: 'General Store',
+      is_black_market: false,
+      shop_buy_price: 2_000_000,
+      static_sell_price: 1_500_000,
+      live_cost: null,
+      live_stock: null,
+      market_price: 1_300_000,
+      bazaar_average: 1_300_000,
+      lowest_price: 1_250_000,
+      city_buy_price: null,
+      city_buy_shop_name: null,
+      market_updated_at: null,
+      bazaar_updated_at: null,
+      catalog_updated_at: new Date(now).toISOString(),
+    },
+    {
+      country_code: 'mex' as const,
+      country_name: 'Mexico',
+      item_id: 20,
+      item_name: 'Desert Eagle',
+      category: 'other' as const,
+      shop_name: 'Arms Dealer',
+      is_black_market: false,
+      shop_buy_price: 45_000,
+      static_sell_price: 33_750, // loses money vs $36k market!
+      live_cost: null,
+      live_stock: 50,
+      market_price: 36_000,
+      bazaar_average: 36_500,
+      lowest_price: 35_000,
+      city_buy_price: null,
+      city_buy_shop_name: null,
+      market_updated_at: null,
+      bazaar_updated_at: null,
+      catalog_updated_at: new Date(now).toISOString(),
+    },
+  ];
+
+  it('uses live Black Market cost, excludes suitcases, flies empty on all-loss, and ignores future restocks', () => {
+    const plan = computeTwoWayTradePlan(
+      travelItems,
+      foreignCatalog,
+      { ...DEFAULT_PLANNER_SETTINGS, capacity: 28, travelMethod: 'business', enabledCountries: ['uni', 'haw', 'mex'] },
+      now,
+      { outboundBuySource: 'best_bulk' },
+    );
+
+    const uk = plan.options.find((o) => o.countryCode === 'uni')!;
+    assert.equal(uk.outboundItems.length, 1);
+    assert.equal(uk.outboundItems[0].sellPrice, 920_000); // live Black Market!
+    assert.equal(uk.outboundItems[0].buyPrice, 862_000); // best_bulk picked bazaar_average!
+    assert.equal(uk.outboundProfit, 28 * (920_000 - 862_000));
+    assert.equal(uk.inboundItems[0].itemId, 266); // Xanax stock=0 ignored despite restock forecast!
+
+    const haw = plan.options.find((o) => o.countryCode === 'haw')!;
+    assert.equal(haw.outboundItems.length, 0); // Small Suitcase excluded!
+
+    const mex = plan.options.find((o) => o.countryCode === 'mex')!;
+    assert.equal(mex.outboundItems.length, 0); // Desert Eagle loses money -> fly empty!
+    assert.ok(mex.noOutboundReason?.includes('Fly empty'));
+    assert.equal(mex.inboundItems[0].itemId, 258); // Still buys profitable return load!
+  });
+
+  it('feeds outbound sale proceeds into inbound cash budget', () => {
+    // Only $25M wallet cash: buys 28 Xanax ($24.136M), leaves $864k, sells for $25.76M abroad!
+    // Enough to afford Nessie return load easily!
+    const plan = computeTwoWayTradePlan(
+      travelItems,
+      foreignCatalog,
+      { ...DEFAULT_PLANNER_SETTINGS, capacity: 28, maxCashPerTrip: 25_000_000, enabledCountries: ['uni'] },
+      now,
+      { outboundBuySource: 'best_bulk' },
+    );
+    const uk = plan.best!;
+    assert.equal(uk.outboundQty, 28);
+    assert.equal(uk.inboundQty, 28);
+    assert.equal(uk.netCashRequired, 28 * 862_000);
+  });
+});

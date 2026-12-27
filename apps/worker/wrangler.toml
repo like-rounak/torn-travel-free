@@ -1,0 +1,21 @@
+name = "torn-poller-cloudflare"
+main = "src/index.ts"
+compatibility_date = "2026-12-27"
+
+[observability]
+enabled = true
+
+[observability.traces]
+enabled = true
+
+[triggers]
+# Runs every minute:
+# - Every 1 min: Prombot + YATA merged stock ingest (DB-deduplicated!)
+# - Every 15 min: Weav3r market prices upsert
+# - Daily 03:27 UTC: Backup retention prune (in addition to pg_cron)
+crons = ["* * * * *"]
+
+[vars]
+RAW_RETENTION_DAYS = "30"
+MAX_STOCK_EVENTS = "1500000"
+RUNS_RETENTION_DAYS = "3"

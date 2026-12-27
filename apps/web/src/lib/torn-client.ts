@@ -1,0 +1,188 @@
+import {
+  EXTERNAL_APIS,
+  parseTornProfileStatus,
+  type TornKeyTier,
+  type UserTravelStatus,
+} from '@torn-travel/core';
+
+interface KeyInfoResponse {
+  access_level?: number;
+  access_type?: string;
+  error?: { code?: number; error?: string };
+}
+
+interface TravelInventoryV2Response {
+  travelinventory?: {
+    capacity?: { base?: number; special?: number };
+    inventory?: Array<{ id?: number; item?: unknown }>;
+  };
+  error?: { code?: number; error?: string };
+}
+
+interface OrganizedCrimeV2Response {
+  organizedCrime?: {
+    ready_at?: number | null;
+    status?: string;
+  } | null;
+  error?: { code?: number; error?: string };
+}
+
+interface RankedWarsV2Response {
+  rankedwars?: Array<{
+    start?: number;
+    end?: number;
+  }>;
+  error?: { code?: number; error?: string };
+}
+
+export const TORN_KEY_STORAGE_KEY = 'torntravel.apiKey.v1';
+
+export function maskApiKey(key: string): string {
+  const clean = key.trim();
+  if (clean.length <= 6) return '••••';
+  return `••••${clean.slice(-4)}`;
+}
+
+function tierFromLevel(level: number | undefined): TornKeyTier {
+  if (level === 4) return 'full';
+  if (level === 3) return 'limited';
+  if (level === 2) return 'minimal';
+  return 'public';
+}
+
+async function fetchJson<T>(url: string, signal?: AbortSignal): Promise<T> {
+  const res = await fetch(url, { cache: 'no-store', signal });
+  if (!res.ok) throw new Error(`Torn API HTTP ${res.status}`);
+  return (await res.json()) as T;
+}
+
+/**
+ * Calls Torn API directly from the user's browser (CORS-enabled).
+ * User API keys are never sent to our backend or persisted in any database.
+ */
+export async function fetchTornUserSnapshotClient(
+  apiKey: string,
+  signal?: AbortSignal,
+): Promise<{
+  status: UserTravelStatus;
+  accessLevel: TornKeyTier;
+  accessType: string;
+}> {
+  const clean = apiKey.trim();
+  if (!clean || clean.length < 8) {
+    throw new Error('Enter a valid Torn API key.');
+  }
+  const encodedKey = encodeURIComponent(clean);
+
+  let tier: TornKeyTier | null = null;
+  let accessType: string | undefined;
+  try {
+    const info = await fetchJson<KeyInfoResponse>(
+      `${EXTERNAL_APIS.TORN_API_V1}/key/?selections=info&key=${encodedKey}`,
+      signal,
+    );
+    if (info.error) {
+      if (info.error.code !== 16) {
+        throw new Error(info.error.error || `Torn API Error #${info.error.code}`);
+      }
+    } else if (typeof info.access_level === 'number') {
+      tier = tierFromLevel(info.access_level);
+      accessType = info.access_type;
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith('Torn API')) throw err;
+  }
+
+  const attempts: Array<{ tier: TornKeyTier; selections: string; label: string }> =
+    tier === 'full' || tier === 'limited'
+      ? [{ tier, selections: 'profile,basic,travel,money,perks,bars,cooldowns', label: accessType ?? tier }]
+      : tier === 'minimal'
+        ? [{ tier: 'minimal', selections: 'profile,basic,travel,perks,bars,cooldowns', label: accessType ?? 'Minimal Access' }]
+        : tier === 'public'
+          ? [{ tier: 'public', selections: 'profile,basic', label: accessType ?? 'Public Only' }]
+          : [
+              { tier: 'limited', selections: 'profile,basic,travel,money,perks,bars,cooldowns', label: 'Limited Access' },
+              { tier: 'minimal', selections: 'profile,basic,travel,perks,bars,cooldowns', label: 'Minimal Access' },
+              { tier: 'public', selections: 'profile,basic', label: 'Public Only' },
+            ];
+
+  let lastError = 'Failed to verify API key with Torn.';
+
+  for (const attempt of attempts) {
+    const hasTimingTier = attempt.tier !== 'public';
+    const isRichTier = attempt.tier === 'limited' || attempt.tier === 'full';
+
+    const [json, invJson, ocJson, rwJson] = await Promise.all([
+      fetchJson<Record<string, unknown> & { error?: { code?: number; error?: string } }>(
+        `${EXTERNAL_APIS.TORN_API_V1}/user/?selections=${attempt.selections}&key=${encodedKey}`,
+        signal,
+      ),
+      isRichTier
+        ? fetchJson<TravelInventoryV2Response>(
+            `${EXTERNAL_APIS.TORN_API_V2}/user/travelinventory?key=${encodedKey}`,
+            signal,
+          ).catch(() => null)
+        : Promise.resolve(null),
+      hasTimingTier
+        ? fetchJson<OrganizedCrimeV2Response>(
+            `${EXTERNAL_APIS.TORN_API_V2}/user/organizedcrime?key=${encodedKey}`,
+            signal,
+          ).catch(() => null)
+        : Promise.resolve(null),
+      hasTimingTier
+        ? fetchJson<RankedWarsV2Response>(
+            `${EXTERNAL_APIS.TORN_API_V2}/faction/rankedwars?key=${encodedKey}`,
+            signal,
+          ).catch(() => null)
+        : Promise.resolve(null),
+    ]);
+
+    if (json.error) {
+      if (json.error.code === 16) {
+        lastError = json.error.error || 'Access level too low';
+        continue;
+      }
+      throw new Error(json.error.error || `Torn API Error #${json.error.code}`);
+    }
+
+    const status = parseTornProfileStatus(json);
+    status.accessLevel = attempt.tier;
+    status.accessType = attempt.label;
+
+    const inv = invJson && !invJson.error ? invJson.travelinventory : undefined;
+    if (inv?.capacity) {
+      if (typeof inv.capacity.base === 'number') status.bagCapacityBase = inv.capacity.base;
+      if (typeof inv.capacity.special === 'number') status.bagCapacitySpecial = inv.capacity.special;
+    }
+    if (Array.isArray(inv?.inventory)) {
+      const used = inv.inventory.filter((slot) => slot.item !== null && slot.item !== undefined).length;
+      status.bagUsedSlots = used;
+      status.bagFreeSlots = Math.max(0, inv.inventory.length - used);
+    }
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const ocReadyAt = ocJson && !ocJson.error ? ocJson.organizedCrime?.ready_at : null;
+    const upcomingWar =
+      rwJson && !rwJson.error && Array.isArray(rwJson.rankedwars)
+        ? rwJson.rankedwars
+            .filter((w) => typeof w.start === 'number' && !w.end && w.start > nowSec)
+            .sort((a, b) => (a.start ?? 0) - (b.start ?? 0))[0]?.start
+        : null;
+
+    if (hasTimingTier) {
+      status.timing = {
+        ...(status.timing ?? {}),
+        ocReadyAtIso:
+          typeof ocReadyAt === 'number' && ocReadyAt > nowSec
+            ? new Date(ocReadyAt * 1000).toISOString()
+            : null,
+        rankedWarStartAtIso:
+          typeof upcomingWar === 'number' ? new Date(upcomingWar * 1000).toISOString() : null,
+      };
+    }
+
+    return { status, accessLevel: attempt.tier, accessType: attempt.label };
+  }
+
+  throw new Error(lastError);
+}

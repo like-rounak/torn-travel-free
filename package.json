@@ -1,0 +1,18 @@
+{
+  "name": "torn-travel-monorepo",
+  "private": true,
+  "version": "1.0.0",
+  "packageManager": "pnpm@10.33.0",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "pnpm --filter @torn-travel/web dev",
+    "dev:worker": "pnpm --filter @torn-travel/worker dev",
+    "build": "pnpm -r build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm --filter @torn-travel/core test",
+    "seed": "pnpm --filter @torn-travel/core seed",
+    "lint": "pnpm --filter @torn-travel/web lint"
+  }
+}

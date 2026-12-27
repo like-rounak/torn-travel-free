@@ -1,0 +1,539 @@
+'use client';
+
+import dynamic from 'next/dynamic';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { KeyRound } from 'lucide-react';
+import {
+  DEFAULT_PLANNER_SETTINGS,
+  computeTwoWayTradePlan,
+  generateTravelPlan,
+  type CurrentTravelState,
+  type ForeignSellCatalogItem,
+  type OutboundBuySource,
+  type PlannerSettings,
+  type TravelMarketItem,
+  type UserTravelStatus,
+} from '@torn-travel/core';
+import {
+  TORN_KEY_STORAGE_KEY,
+  fetchTornUserSnapshotClient,
+  maskApiKey,
+} from '@/lib/torn-client';
+import { FiltersPanel } from './FiltersPanel';
+import { ItemsPanel } from './ItemsPanel';
+import { LiveAge, LiveClock, LiveUserStatus } from './LiveIndicators';
+import { SettingsPanel } from './SettingsPanel';
+import { TravelPlanView } from './TravelPlanView';
+
+const BetaTwoWayView = dynamic(
+  () => import('./BetaTwoWayView').then((m) => m.BetaTwoWayView),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="rounded-lg border border-[#20242c] bg-[#111317] px-5 py-16 text-center text-[13px] text-[#7c8596]">
+        Loading live two-way routes…
+      </div>
+    ),
+  },
+);
+
+const ApiKeyModal = dynamic(
+  () => import('./ApiKeyModal').then((m) => m.ApiKeyModal),
+  { ssr: false },
+);
+
+const STORAGE_KEY = 'torntravel.settings.v2';
+const BETA_STORAGE_KEY = 'torntravel.beta.v1';
+const AUTO_POLL_MS = 60_000;
+
+const IDLE_TRAVEL: CurrentTravelState = {
+  status: 'in_torn',
+  countryCode: null,
+  countryName: null,
+  timeLeftMinutes: 0,
+  arrivesAtIso: null,
+};
+
+interface TornTravelAppProps {
+  initialItems: TravelMarketItem[];
+  initialForeignCatalog: ForeignSellCatalogItem[];
+  initialBctPrice: number;
+  initialSource: 'supabase' | 'live-fallback';
+  initialFetchedAtIso: string;
+}
+
+export function TornTravelApp({
+  initialItems,
+  initialForeignCatalog,
+  initialBctPrice,
+  initialSource,
+  initialFetchedAtIso,
+}: TornTravelAppProps) {
+  const [items, setItems] = useState<TravelMarketItem[]>(initialItems);
+  const [foreignCatalog, setForeignCatalog] = useState<ForeignSellCatalogItem[]>(initialForeignCatalog);
+  const [betaEnabled, setBetaEnabled] = useState<boolean>(false);
+  const [outboundBuySource, setOutboundBuySource] = useState<OutboundBuySource>('best_bulk');
+  const [respectCityBuyCap, setRespectCityBuyCap] = useState<boolean>(true);
+  const [twoWaySort, setTwoWaySort] = useState<'profitPerHour' | 'totalProfit'>('profitPerHour');
+  const [bctPrice, setBctPrice] = useState<number>(initialBctPrice);
+  const [feedSource, setFeedSource] = useState<'supabase' | 'live-fallback'>(initialSource);
+  const [fetchedAtIso, setFetchedAtIso] = useState<string>(initialFetchedAtIso);
+  const [settings, setSettings] = useState<PlannerSettings>(DEFAULT_PLANNER_SETTINGS);
+  const [manualTravel, setManualTravel] = useState<CurrentTravelState>(IDLE_TRAVEL);
+  const [publicEtaMinutes, setPublicEtaMinutes] = useState<number>(30);
+  // Minute-granularity bucket (never ticks the whole tree every second!)
+  const [minuteBucket, setMinuteBucket] = useState<number>(
+    () => Math.floor(Date.parse(initialFetchedAtIso) / 60_000) * 60_000,
+  );
+
+  const [apiKey, setApiKey] = useState<string | null>(null);
+  const [user, setUser] = useState<UserTravelStatus | null>(null);
+  const [showKeyModal, setShowKeyModal] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [connecting, setConnecting] = useState(false);
+
+  const lastFetchRef = useRef<number>(Date.parse(initialFetchedAtIso));
+  const profileAutoAppliedRef = useRef<boolean>(false);
+
+  // Align planning clock tick to minute boundaries instead of churning every second
+  useEffect(() => {
+    const sync = () => setMinuteBucket(Math.floor(Date.now() / 60_000) * 60_000);
+    const delay = 60_000 - (Date.now() % 60_000) + 50;
+    let intervalId: ReturnType<typeof setInterval> | null = null;
+    const timeoutId = setTimeout(() => {
+      sync();
+      intervalId = setInterval(sync, 60_000);
+    }, delay);
+    return () => {
+      clearTimeout(timeoutId);
+      if (intervalId) clearInterval(intervalId);
+    };
+  }, []);
+
+  const applyUserProfile = useCallback((u: UserTravelStatus) => {
+    setUser(u);
+    if (profileAutoAppliedRef.current) return;
+    profileAutoAppliedRef.current = true;
+    const detectedCap = u.bagCapacityBase ?? u.capacityHint;
+    setSettings((prev) => {
+      const patch: Partial<PlannerSettings> = {};
+      if (detectedCap && prev.capacity === DEFAULT_PLANNER_SETTINGS.capacity) patch.capacity = detectedCap;
+      if (u.companySpecialHint && u.companySpecialHint !== 'none') patch.companySpecial = u.companySpecialHint;
+      if (u.travelMethodHint) patch.travelMethod = u.travelMethodHint;
+      if (u.mailingBookHint !== undefined) patch.mailingBook = u.mailingBookHint;
+      if (u.freeBctHint) patch.deductBctCost = false;
+      return Object.keys(patch).length > 0 ? { ...prev, ...patch } : prev;
+    });
+  }, []);
+
+  const refreshTornProfile = useCallback(
+    async (key: string) => {
+      try {
+        const res = await fetchTornUserSnapshotClient(key);
+        applyUserProfile(res.status);
+        return true;
+      } catch (err) {
+        setAuthError(err instanceof Error ? err.message : 'Could not reach Torn API');
+        return false;
+      }
+    },
+    [applyUserProfile],
+  );
+
+  // Hydrate local-only settings, beta flag, and browser-stored Torn API key
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<PlannerSettings>;
+        setSettings((prev) => ({
+          ...prev,
+          ...parsed,
+          cashOnHand: null,
+          returnBefore: { ...prev.returnBefore, ...(parsed.returnBefore ?? {}) },
+          enabledCategories: { ...prev.enabledCategories, ...(parsed.enabledCategories ?? {}) },
+        }));
+      }
+      if (localStorage.getItem(BETA_STORAGE_KEY) === '1') setBetaEnabled(true);
+      const savedKey = localStorage.getItem(TORN_KEY_STORAGE_KEY);
+      if (savedKey) {
+        setApiKey(savedKey);
+        void refreshTornProfile(savedKey);
+      }
+    } catch {
+      // ignore corrupted storage
+    }
+  }, [refreshTornProfile]);
+
+  const toggleBeta = useCallback(() => {
+    setBetaEnabled((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(BETA_STORAGE_KEY, next ? '1' : '0');
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+
+  const fetchMarket = useCallback(async () => {
+    try {
+      const res = await fetch('/api/market', { cache: 'no-store' });
+      if (!res.ok) return;
+      const json = (await res.json()) as {
+        items?: TravelMarketItem[];
+        foreignCatalog?: ForeignSellCatalogItem[];
+        bctPrice?: number;
+        source?: 'supabase' | 'live-fallback';
+        fetchedAtIso?: string;
+      };
+      if (json.items) {
+        setItems(json.items);
+        if (json.foreignCatalog) setForeignCatalog(json.foreignCatalog);
+        if (json.bctPrice) setBctPrice(json.bctPrice);
+        if (json.source) setFeedSource(json.source);
+        const ts = json.fetchedAtIso ?? new Date().toISOString();
+        setFetchedAtIso(ts);
+        lastFetchRef.current = Date.parse(ts);
+      }
+    } catch {
+      // quiet retry on next visible poll
+    }
+  }, []);
+
+  // Auto-refresh ONLY when user tab is active / visible / focused (no manual Refresh button)
+  useEffect(() => {
+    const maybeRefresh = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (Date.now() - lastFetchRef.current >= 20_000) {
+        void fetchMarket();
+        if (apiKey) void refreshTornProfile(apiKey);
+      }
+    };
+
+    const interval = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void fetchMarket();
+        if (apiKey) void refreshTornProfile(apiKey);
+      }
+    }, AUTO_POLL_MS);
+
+    document.addEventListener('visibilitychange', maybeRefresh);
+    window.addEventListener('focus', maybeRefresh);
+
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', maybeRefresh);
+      window.removeEventListener('focus', maybeRefresh);
+    };
+  }, [apiKey, fetchMarket, refreshTornProfile]);
+
+  const updateSettings = useCallback((patch: Partial<PlannerSettings>) => {
+    setSettings((prev) => {
+      const next: PlannerSettings = { ...prev, ...patch };
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...next, cashOnHand: null }));
+      } catch {
+        // ignore quota errors
+      }
+      return next;
+    });
+  }, []);
+
+  const handleConnectKey = useCallback(
+    async (rawKey: string) => {
+      setConnecting(true);
+      setAuthError(null);
+      try {
+        const res = await fetchTornUserSnapshotClient(rawKey);
+        try {
+          localStorage.setItem(TORN_KEY_STORAGE_KEY, rawKey);
+        } catch {
+          // ignore
+        }
+        profileAutoAppliedRef.current = false;
+        setApiKey(rawKey);
+        applyUserProfile(res.status);
+        setShowKeyModal(false);
+      } catch (err) {
+        setAuthError(err instanceof Error ? err.message : 'Could not verify API key');
+      } finally {
+        setConnecting(false);
+      }
+    },
+    [applyUserProfile],
+  );
+
+  const handleDisconnect = useCallback(() => {
+    try {
+      localStorage.removeItem(TORN_KEY_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+    setApiKey(null);
+    setUser(null);
+    setAuthError(null);
+    profileAutoAppliedRef.current = false;
+    setShowKeyModal(false);
+  }, []);
+
+  const handleBlacklist = useCallback(
+    (id: number) => {
+      setSettings((prev) => {
+        if (prev.blacklistedItemIds.includes(id)) return prev;
+        const next = { ...prev, blacklistedItemIds: [...prev.blacklistedItemIds, id] };
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...next, cashOnHand: null }));
+        } catch {
+          // ignore
+        }
+        return next;
+      });
+    },
+    [],
+  );
+
+  const handlePriceSourceChange = useCallback(
+    (priceSource: PlannerSettings['priceSource']) => updateSettings({ priceSource }),
+    [updateSettings],
+  );
+
+  const handleSaveOverrides = useCallback(
+    (priceOverrides: PlannerSettings['priceOverrides']) => updateSettings({ priceOverrides }),
+    [updateSettings],
+  );
+
+  const connected = Boolean(apiKey && user);
+
+  const effectiveCurrentTravel = useMemo<CurrentTravelState | null>(() => {
+    const source = connected && user ? user.currentTravel : manualTravel;
+    if (!source || source.status === 'in_torn') return null;
+    if (source.arrivesAtIso) {
+      const secs = Math.max(0, Math.floor((Date.parse(source.arrivesAtIso) - minuteBucket) / 1000));
+      if (secs <= 0 && source.status === 'returning') return null;
+      if (secs <= 0 && source.status === 'flying_to') {
+        return { ...source, status: 'in_abroad', timeLeftMinutes: 0 };
+      }
+      return { ...source, timeLeftMinutes: Math.max(1, Math.ceil(secs / 60)) };
+    }
+    if (
+      connected &&
+      user &&
+      !user.hasExactTimer &&
+      (source.status === 'flying_to' || source.status === 'returning')
+    ) {
+      return { ...source, timeLeftMinutes: Math.max(1, publicEtaMinutes) };
+    }
+    return source;
+  }, [connected, user, manualTravel, publicEtaMinutes, minuteBucket]);
+
+  const effectiveSettings = useMemo<PlannerSettings>(
+    () => ({
+      ...settings,
+      cashOnHand: connected && user?.moneyOnHand !== undefined ? user.moneyOnHand : null,
+    }),
+    [settings, connected, user?.moneyOnHand],
+  );
+
+  const plan = useMemo(
+    () =>
+      generateTravelPlan(items, effectiveSettings, minuteBucket, {
+        currentTravel: effectiveCurrentTravel,
+        bctPrice,
+        timing: connected ? (user?.timing ?? null) : null,
+      }),
+    [items, effectiveSettings, minuteBucket, effectiveCurrentTravel, bctPrice, connected, user?.timing],
+  );
+
+  const twoWayPlan = useMemo(
+    () =>
+      betaEnabled
+        ? computeTwoWayTradePlan(items, foreignCatalog, effectiveSettings, minuteBucket, {
+            outboundBuySource,
+            respectCityBuyCap,
+            sortBy: twoWaySort,
+            currentTravel: effectiveCurrentTravel,
+            bctPrice,
+            timing: connected ? (user?.timing ?? null) : null,
+          })
+        : null,
+    [
+      betaEnabled,
+      items,
+      foreignCatalog,
+      effectiveSettings,
+      minuteBucket,
+      outboundBuySource,
+      respectCityBuyCap,
+      twoWaySort,
+      effectiveCurrentTravel,
+      bctPrice,
+      connected,
+      user?.timing,
+    ],
+  );
+
+  const publicFlightNoTimer = Boolean(
+    connected &&
+      user &&
+      !user.hasExactTimer &&
+      (user.currentTravel.status === 'flying_to' || user.currentTravel.status === 'returning'),
+  );
+  const publicFlightLabel =
+    user?.currentTravel.status === 'returning'
+      ? 'Returning to Torn'
+      : user?.destination
+        ? `Flying to ${user.destination}`
+        : 'In flight';
+
+  const keyHint = apiKey ? maskApiKey(apiKey) : null;
+
+  return (
+    <div className="min-h-screen bg-[#0b0c0e]">
+      <header className="sticky top-0 z-30 border-b border-[#20242c] bg-[#0b0c0e]/92 backdrop-blur">
+        <div className="mx-auto flex h-[52px] max-w-[1440px] items-center justify-between gap-3 px-4 sm:px-6">
+          <div className="flex items-center gap-2.5 sm:gap-3">
+            <span className="text-[15px] font-semibold tracking-tight text-[#eceef2]">
+              torn<span className="text-[#4c5463]">.</span>travel
+            </span>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={betaEnabled}
+              onClick={toggleBeta}
+              title="Toggle BETA two-way trading (sell abroad + return load)"
+              className={`flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold tracking-wide transition ${
+                betaEnabled
+                  ? 'border-[#fbbf24]/50 bg-[#fbbf24]/15 text-[#fbbf24]'
+                  : 'border-[#282d38] bg-[#16191f] text-[#7c8596] hover:border-[#3d4452] hover:text-[#eceef2]'
+              }`}
+            >
+              <span
+                className={`h-1.5 w-1.5 rounded-full transition ${
+                  betaEnabled ? 'bg-[#fbbf24]' : 'bg-[#4c5463]'
+                }`}
+              />
+              BETA
+            </button>
+            <LiveAge fetchedAtIso={fetchedAtIso} feedSource={feedSource} />
+          </div>
+
+          {connected && user && (
+            <LiveUserStatus user={user} publicEtaMinutes={publicEtaMinutes} />
+          )}
+
+          <div className="flex items-center gap-3 text-[12px]">
+            <LiveClock
+              timeDisplay={settings.timeDisplay}
+              clockFormat={settings.clockFormat}
+              fallbackIso={initialFetchedAtIso}
+            />
+            <button
+              type="button"
+              onClick={() => setShowKeyModal(true)}
+              className="flex items-center gap-1.5 rounded border border-[#20242c] bg-[#111317] px-2.5 py-1.5 text-[#9aa3b2] transition hover:border-[#3d4452] hover:text-[#eceef2]"
+            >
+              <KeyRound className="h-3.5 w-3.5" />
+              <span>{connected ? keyHint ?? 'Key set' : 'API key'}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Compact live user status bar on mobile */}
+        {connected && user && (
+          <div className="border-t border-[#1c2027] px-4 py-1.5 md:hidden">
+            <LiveUserStatus user={user} publicEtaMinutes={publicEtaMinutes} compact />
+          </div>
+        )}
+      </header>
+
+      <main className="mx-auto max-w-[1440px] space-y-4 px-3 py-4 sm:space-y-5 sm:px-6 sm:py-5">
+        {betaEnabled && twoWayPlan ? (
+          <>
+            <BetaTwoWayView
+              plan={twoWayPlan}
+              outboundBuySource={outboundBuySource}
+              respectCityBuyCap={respectCityBuyCap}
+              sortBy={twoWaySort}
+              onOutboundSourceChange={setOutboundBuySource}
+              onToggleCityCap={() => setRespectCityBuyCap((v) => !v)}
+              onSortChange={setTwoWaySort}
+            />
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-[360px_1fr]">
+              <SettingsPanel
+                settings={effectiveSettings}
+                onChange={updateSettings}
+                bctPrice={bctPrice}
+                connected={connected}
+                accessLevel={user?.accessLevel}
+                apiCashOnHand={user?.moneyOnHand}
+                timing={connected ? (user?.timing ?? null) : null}
+                publicFlightNoTimer={publicFlightNoTimer}
+                publicFlightLabel={publicFlightLabel}
+                publicEtaMinutes={publicEtaMinutes}
+                onPublicEtaChange={setPublicEtaMinutes}
+                manualTravel={manualTravel}
+                onManualTravelChange={setManualTravel}
+              />
+              <FiltersPanel items={items} settings={settings} onChange={updateSettings} />
+            </div>
+          </>
+        ) : (
+          <>
+            <TravelPlanView
+              plan={plan}
+              settings={effectiveSettings}
+              hasActiveFlight={Boolean(effectiveCurrentTravel && effectiveCurrentTravel.status !== 'in_torn')}
+              onToggleOption={updateSettings}
+              onBlacklist={handleBlacklist}
+            />
+
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-[335px_1fr_390px]">
+              <SettingsPanel
+                settings={effectiveSettings}
+                onChange={updateSettings}
+                bctPrice={bctPrice}
+                connected={connected}
+                accessLevel={user?.accessLevel}
+                apiCashOnHand={user?.moneyOnHand}
+                timing={connected ? (user?.timing ?? null) : null}
+                publicFlightNoTimer={publicFlightNoTimer}
+                publicFlightLabel={publicFlightLabel}
+                publicEtaMinutes={publicEtaMinutes}
+                onPublicEtaChange={setPublicEtaMinutes}
+                manualTravel={manualTravel}
+                onManualTravelChange={setManualTravel}
+              />
+              <FiltersPanel items={items} settings={settings} onChange={updateSettings} />
+              <ItemsPanel
+                items={items}
+                evaluated={plan.evaluatedItems}
+                priceSource={settings.priceSource}
+                applyMarketTax={settings.applyMarketTax}
+                priceOverrides={settings.priceOverrides}
+                onPriceSourceChange={handlePriceSourceChange}
+                onSaveOverrides={handleSaveOverrides}
+                onBlacklist={handleBlacklist}
+              />
+            </div>
+          </>
+        )}
+      </main>
+
+      {showKeyModal && (
+        <ApiKeyModal
+          connected={connected}
+          user={user}
+          keyHint={keyHint}
+          activeTier={user?.accessLevel}
+          connecting={connecting}
+          authError={authError}
+          onConnect={handleConnectKey}
+          onDisconnect={handleDisconnect}
+          onClose={() => setShowKeyModal(false)}
+        />
+      )}
+    </div>
+  );
+}
