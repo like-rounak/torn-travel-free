@@ -37,6 +37,22 @@ interface RankedWarsV2Response {
 
 export const TORN_KEY_STORAGE_KEY = 'torntravel.apiKey.v1';
 
+export class TornApiError extends Error {
+  readonly code?: number;
+  readonly fatalKey: boolean;
+  readonly rateLimited: boolean;
+
+  constructor(message: string, code?: number) {
+    super(message);
+    this.name = 'TornApiError';
+    this.code = code;
+    // #2 incorrect key, #18 paused key -> stop polling until user fixes key
+    this.fatalKey = code === 2 || code === 18;
+    // #5 too many requests, #9 API disabled -> back off gently
+    this.rateLimited = code === 5 || code === 9;
+  }
+}
+
 export function maskApiKey(key: string): string {
   const clean = key.trim();
   if (clean.length <= 6) return '••••';
@@ -83,13 +99,14 @@ export async function fetchTornUserSnapshotClient(
     );
     if (info.error) {
       if (info.error.code !== 16) {
-        throw new Error(info.error.error || `Torn API Error #${info.error.code}`);
+        throw new TornApiError(info.error.error || `Torn API Error #${info.error.code}`, info.error.code);
       }
     } else if (typeof info.access_level === 'number') {
       tier = tierFromLevel(info.access_level);
       accessType = info.access_type;
     }
   } catch (err) {
+    if (err instanceof TornApiError) throw err;
     if (err instanceof Error && err.message.startsWith('Torn API')) throw err;
   }
 
@@ -142,7 +159,7 @@ export async function fetchTornUserSnapshotClient(
         lastError = json.error.error || 'Access level too low';
         continue;
       }
-      throw new Error(json.error.error || `Torn API Error #${json.error.code}`);
+      throw new TornApiError(json.error.error || `Torn API Error #${json.error.code}`, json.error.code);
     }
 
     const status = parseTornProfileStatus(json);
@@ -158,6 +175,15 @@ export async function fetchTornUserSnapshotClient(
       const used = inv.inventory.filter((slot) => slot.item !== null && slot.item !== undefined).length;
       status.bagUsedSlots = used;
       status.bagFreeSlots = Math.max(0, inv.inventory.length - used);
+      // Extract item IDs strictly in-memory for optional local-diffed outcome accuracy
+      const ids: number[] = [];
+      for (const slot of inv.inventory) {
+        if (!slot.item) continue;
+        const obj = slot.item as { id?: number };
+        if (typeof obj.id === 'number' && obj.id > 0) ids.push(obj.id);
+        else if (typeof slot.id === 'number' && slot.id > 0) ids.push(slot.id);
+      }
+      status.bagItemIds = ids;
     }
 
     const nowSec = Math.floor(Date.now() / 1000);

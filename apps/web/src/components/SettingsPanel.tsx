@@ -33,6 +33,7 @@ import {
 } from '@torn-travel/core';
 import { formatDurationShort, formatMoney, toLocalDateTimeInput } from '@/lib/format';
 import { decodeSettingsCode, encodeSettingsCode } from '@/lib/settings-codec';
+import { trackEvent } from '@/lib/telemetry';
 import { CountryFlag } from './CountryFlag';
 
 const CapacityModal = dynamic(
@@ -147,6 +148,7 @@ export const SettingsPanel = memo(function SettingsPanel({
   const handleExportCode = async () => {
     const code = encodeSettingsCode(settings);
     await navigator.clipboard.writeText(code);
+    trackEvent('settings_export');
     setCopiedCode(true);
     setTimeout(() => setCopiedCode(false), 1800);
   };
@@ -163,12 +165,13 @@ export const SettingsPanel = memo(function SettingsPanel({
           ? { ...settings.enabledCategories, ...patch.enabledCategories }
           : settings.enabledCategories,
       });
+      trackEvent('settings_import');
       setImportText('');
-      setImportMsg('Imported.');
+      setImportMsg('Settings imported.');
       setTimeout(() => {
         setImportMsg(null);
         setShowImport(false);
-      }, 900);
+      }, 1100);
     } catch (err) {
       setImportMsg(err instanceof Error ? err.message : 'Invalid code.');
     }
@@ -807,7 +810,7 @@ export const SettingsPanel = memo(function SettingsPanel({
                 </button>
               </div>
               {importMsg && (
-                <p className={`text-[11px] ${importMsg === 'Imported.' ? 'text-[#4ade80]' : 'text-[#f87171]'}`}>
+                <p className={`text-[11px] ${importMsg === 'Settings imported.' ? 'text-[#4ade80]' : 'text-[#f87171]'}`}>
                   {importMsg}
                 </p>
               )}
@@ -820,7 +823,10 @@ export const SettingsPanel = memo(function SettingsPanel({
         <CapacityModal
           currentCapacity={settings.capacity}
           onClose={() => setShowCalc(false)}
-          onApply={(capacity) => onChange({ capacity })}
+          onApply={(capacity) => {
+            trackEvent('capacity_calc_apply');
+            onChange({ capacity });
+          }}
         />
       )}
     </section>

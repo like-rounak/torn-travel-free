@@ -11,6 +11,7 @@ import {
   type TravelPlanResult,
 } from '@torn-travel/core';
 import { formatClock, formatDurationShort, formatMoney } from '@/lib/format';
+import { trackEvent } from '@/lib/telemetry';
 import {
   CATEGORY_DOT,
   CATEGORY_TEXT,
@@ -353,6 +354,7 @@ export const TravelPlanView = memo(function TravelPlanView({
       }),
     ];
     await navigator.clipboard.writeText(lines.join('\n'));
+    trackEvent('plan_copy', settings.bagMode);
     setCopied(true);
     setTimeout(() => setCopied(false), 1600);
   };
@@ -396,6 +398,7 @@ export const TravelPlanView = memo(function TravelPlanView({
     a.download = `torn-travel-plan-${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
     URL.revokeObjectURL(url);
+    trackEvent('plan_csv', settings.bagMode);
   };
 
   return (
@@ -576,6 +579,7 @@ export const TravelPlanView = memo(function TravelPlanView({
                       href="https://www.torn.com/page.php?sid=travel"
                       target="_blank"
                       rel="noreferrer"
+                      onClick={() => trackEvent('travel_link_click', 'mobile')}
                       className="inline-flex items-center gap-1 text-[11px] text-[#93c5fd] hover:underline"
                     >
                       <span>Open Torn travel</span>
@@ -638,6 +642,7 @@ export const TravelPlanView = memo(function TravelPlanView({
                           href="https://www.torn.com/page.php?sid=travel"
                           target="_blank"
                           rel="noreferrer"
+                          onClick={() => trackEvent('travel_link_click', 'classic')}
                           title="Open Torn travel agency"
                           className="inline-flex items-center gap-0.5 text-[11px] text-[#93c5fd] hover:underline"
                         >

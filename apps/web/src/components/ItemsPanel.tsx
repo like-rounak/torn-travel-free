@@ -11,6 +11,7 @@ import {
   type TravelMarketItem,
 } from '@torn-travel/core';
 import { formatFlightHHMM, formatMoney } from '@/lib/format';
+import { trackEvent } from '@/lib/telemetry';
 import { SRC_BADGE } from '@/lib/ui-tokens';
 import { CountryFlag } from './CountryFlag';
 
@@ -64,7 +65,10 @@ export const ItemsPanel = memo(function ItemsPanel({
         <h2 className="text-[15px] font-semibold text-[#eceef2]">Ranked items</h2>
         <button
           type="button"
-          onClick={() => setShowEditPrices(true)}
+          onClick={() => {
+            trackEvent('edit_prices_open');
+            setShowEditPrices(true);
+          }}
           className="rounded px-2 py-1 text-[12px] text-[#9aa3b2] transition hover:bg-[#16191f] hover:text-[#eceef2]"
         >
           Edit prices

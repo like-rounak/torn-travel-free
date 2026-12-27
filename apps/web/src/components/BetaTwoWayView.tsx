@@ -8,6 +8,7 @@ import type {
   TwoWayTripOption,
 } from '@torn-travel/core';
 import { formatDurationShort, formatMoney } from '@/lib/format';
+import { trackEvent } from '@/lib/telemetry';
 import { CATEGORY_DOT, SHORT_BUY_SRC, cashGradeClass } from '@/lib/ui-tokens';
 import { CountryFlag } from './CountryFlag';
 
@@ -53,6 +54,7 @@ function BestRouteCard({ best }: { best: TwoWayTripOption }) {
             href="https://www.torn.com/page.php?sid=travel"
             target="_blank"
             rel="noreferrer"
+            onClick={() => trackEvent('travel_link_click', 'beta')}
             className="inline-flex items-center gap-1 text-[12px] text-[#93c5fd] hover:underline"
           >
             <span>Open Torn travel</span>
@@ -164,7 +166,7 @@ export const BetaTwoWayView = memo(function BetaTwoWayView({
             BETA
           </span>
           <span className="text-[12px] text-[#7c8596]">
-            Live data only · zero predictions · packs 0 outbound on loss
+            Live data only · zero predictions · 0 outbound on loss
           </span>
         </div>
 

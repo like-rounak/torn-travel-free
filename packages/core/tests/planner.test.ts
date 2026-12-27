@@ -2,12 +2,14 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   DEFAULT_PLANNER_SETTINGS,
+  classifyTripOutcome,
   computeDeadlines,
   computeMaxRoundTripMinutes,
   computeTwoWayTradePlan,
   decryptApiKey,
   encryptApiKey,
   extractDestinationFromStatus,
+  floorTo15MinUtcIso,
   generateStockForecastSeries,
   generateTravelPlan,
   getEffectiveCapacity,
@@ -616,5 +618,43 @@ describe('BETA two-way live trading solver', () => {
     assert.equal(uk.outboundQty, 28);
     assert.equal(uk.inboundQty, 28);
     assert.equal(uk.netCashRequired, 28 * 862_000);
+  });
+});
+
+describe('anonymous telemetry & trip outcome classifier', () => {
+  const baseIntent = {
+    countryCode: 'uni' as const,
+    suggestedItemId: 266, // Nessie Plushie
+    predictedStock: 180,
+    dataAgeMin: 3,
+    plannerMode: 'classic' as const,
+    travelMethod: 'airstrip' as const,
+    preTripItemIds: [206], // already carrying Xanax outbound
+    startedAtMs: Date.parse('2026-12-27T12:04:33.000Z'),
+  };
+
+  it('classifies hit, miss_replaced, miss_empty, and partial_split with zero PII fields', () => {
+    const t = Date.parse('2026-12-27T12:22:47.123Z');
+    assert.equal(floorTo15MinUtcIso(t), '2026-12-27T12:15:00.000Z');
+
+    const hit = classifyTripOutcome(baseIntent, [206, 266], t);
+    assert.equal(hit.outcome, 'hit');
+    assert.equal(hit.actualItemId, 266);
+    assert.equal(hit.predictedStockBucket, '101-500');
+    assert.equal(hit.dataAgeBucket, '3-5m');
+    assert.equal(hit.timeBucketIso, '2026-12-27T12:15:00.000Z');
+    assert.ok(!('name' in hit) && !('tornId' in hit) && !('apiKey' in hit));
+
+    const replaced = classifyTripOutcome(baseIntent, [206, 267], t);
+    assert.equal(replaced.outcome, 'miss_replaced');
+    assert.equal(replaced.actualItemId, 267);
+
+    const split = classifyTripOutcome(baseIntent, [206, 266, 267], t);
+    assert.equal(split.outcome, 'partial_split');
+    assert.equal(split.actualItemId, 267);
+
+    const empty = classifyTripOutcome(baseIntent, [206], t);
+    assert.equal(empty.outcome, 'miss_empty');
+    assert.equal(empty.actualItemId, null);
   });
 });

@@ -1,9 +1,11 @@
 'use client';
 
+import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { ShieldCheck, X } from 'lucide-react';
 import type { TornKeyTier, UserTravelStatus } from '@torn-travel/core';
 import { formatMoney } from '@/lib/format';
+import { isTelemetryEnabled, setTelemetryEnabled, trackEvent } from '@/lib/telemetry';
 
 interface ApiKeyModalProps {
   connected: boolean;
@@ -29,14 +31,23 @@ export function ApiKeyModal({
   onClose,
 }: ApiKeyModalProps) {
   const [apiKeyInput, setApiKeyInput] = useState('');
+  const [telemetryOn, setTelemetryOn] = useState(true);
 
   useEffect(() => {
+    setTelemetryOn(isTelemetryEnabled());
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
+
+  const toggleTelemetry = () => {
+    const next = !telemetryOn;
+    setTelemetryEnabled(next);
+    setTelemetryOn(next);
+    trackEvent('telemetry_toggle', next ? 'modal_on' : 'modal_off', true);
+  };
 
   const tierLabel =
     activeTier === 'full'
@@ -85,6 +96,22 @@ export function ApiKeyModal({
             <code className="font-mono-num">api.torn.com</code>. Never stored on our server or database.
           </span>
         </div>
+
+        <label className="mb-3 flex cursor-pointer items-center justify-between gap-2 rounded border border-[#20242c] bg-[#16191f] px-3 py-2 text-[11px] text-[#9aa3b2]">
+          <span>
+            Share anonymous trip accuracy (no name/ID/key){' '}
+            <Link href="/privacy" className="text-[#93c5fd] hover:underline">
+              details
+            </Link>
+          </span>
+          <input
+            type="checkbox"
+            checked={telemetryOn}
+            onChange={toggleTelemetry}
+            aria-label="Share anonymous trip accuracy"
+            className="h-4 w-4 shrink-0 accent-[#4ade80]"
+          />
+        </label>
 
         {connected ? (
           <div className="space-y-3">

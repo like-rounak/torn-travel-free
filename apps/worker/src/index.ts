@@ -1,4 +1,6 @@
 import {
+  ALLOWED_ANALYTICS_EVENTS,
+  COUNTRY_CODES,
   EXTERNAL_APIS,
   classifyItemCategory,
   mergeStockSources,
@@ -14,6 +16,10 @@ export interface Env {
   ADMIN_SECRET?: string;
   TORN_PUBLIC_API_KEY?: string;
   TORN_EXCHANGE_API_KEY?: string;
+  ALLOWED_ORIGINS?: string;
+  RESEND_API_KEY?: string;
+  ALERT_EMAIL_TO?: string;
+  ALERT_EMAIL_FROM?: string;
   RAW_RETENTION_DAYS?: string;
   MAX_STOCK_EVENTS?: string;
   RUNS_RETENTION_DAYS?: string;
@@ -21,6 +27,18 @@ export interface Env {
 
 const REQUEST_TIMEOUT_MS = 15_000;
 const USER_AGENT = 'TornTravelPlanner/2.0';
+const ALLOWED_EVENT_SET = new Set<string>(ALLOWED_ANALYTICS_EVENTS);
+const ALLOWED_COUNTRY_SET = new Set<string>(COUNTRY_CODES);
+const ALLOWED_OUTCOMES = new Set(['hit', 'miss_replaced', 'miss_empty', 'partial_split']);
+const ALLOWED_STOCK_BUCKETS = new Set(['unknown', '0', '1-25', '26-100', '101-500', '500+']);
+const ALLOWED_AGE_BUCKETS = new Set(['unknown', '0-2m', '3-5m', '6-15m', '16m+']);
+const ALLOWED_METHODS = new Set(['standard', 'airstrip', 'private', 'business']);
+const MAX_TELEMETRY_BYTES = 512;
+const DB_ALERT_BYTES = 400 * 1024 * 1024; // 400 MB (80% of 500 MB Free Plan)
+
+let stockFailureStreak = 0;
+let telemetryHits: number[] = [];
+const lastAlertSentMs: Record<string, number> = {};
 
 function getSupabaseServerKey(env: Env): string | null {
   return env.SUPABASE_SECRET_KEY || env.SUPABASE_SERVICE_ROLE_KEY || null;
@@ -337,6 +355,164 @@ async function runRetentionPrune(env: Env) {
   }
 }
 
+async function sendEmailAlert(env: Env, kind: string, subject: string, text: string): Promise<void> {
+  if (!env.RESEND_API_KEY || !env.ALERT_EMAIL_TO) return;
+  const now = Date.now();
+  if (lastAlertSentMs[kind] && now - lastAlertSentMs[kind] < 3_600_000) return;
+  lastAlertSentMs[kind] = now;
+  try {
+    const res = await fetchWithTimeout('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${env.RESEND_API_KEY}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from: env.ALERT_EMAIL_FROM || 'torn.travel Alerts <onboarding@resend.dev>',
+        to: [env.ALERT_EMAIL_TO],
+        subject: `[torn.travel] ${subject}`,
+        text,
+      }),
+    });
+    if (!res.ok) {
+      console.error(JSON.stringify({ event: 'alert_email_failed', status: res.status }));
+    }
+  } catch (err) {
+    console.error(JSON.stringify({ event: 'alert_email_error', error: String(err) }));
+  }
+}
+
+function isAllowedOrigin(origin: string | null, env: Env): boolean {
+  if (!origin) return false;
+  if (origin === 'http://localhost:3005' || origin === 'http://localhost:3000') return true;
+  if (/^https:\/\/[a-z0-9-]+\.vercel\.app$/i.test(origin)) return true;
+  if (env.ALLOWED_ORIGINS) {
+    const list = env.ALLOWED_ORIGINS.split(',').map((s) => s.trim().replace(/\/$/, ''));
+    if (list.includes(origin.replace(/\/$/, ''))) return true;
+  }
+  return false;
+}
+
+function corsHeaders(origin: string | null): Record<string, string> {
+  return {
+    'Access-Control-Allow-Origin': origin ?? '*',
+    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type',
+    'Access-Control-Max-Age': '86400',
+    Vary: 'Origin',
+  };
+}
+
+function allowTelemetryHit(): boolean {
+  const now = Date.now();
+  telemetryHits = telemetryHits.filter((t) => now - t < 60_000);
+  if (telemetryHits.length >= 120) return false;
+  telemetryHits.push(now);
+  return true;
+}
+
+async function handleTelemetry(request: Request, env: Env): Promise<Response> {
+  const origin = request.headers.get('Origin');
+  if (!isAllowedOrigin(origin, env)) {
+    return new Response(null, { status: 403 });
+  }
+  if (request.method === 'OPTIONS') {
+    return new Response(null, { status: 204, headers: corsHeaders(origin) });
+  }
+  if (request.method !== 'POST') {
+    return new Response(null, { status: 405, headers: corsHeaders(origin) });
+  }
+  if (!allowTelemetryHit()) {
+    return new Response(null, { status: 429, headers: corsHeaders(origin) });
+  }
+  const declaredLen = Number(request.headers.get('Content-Length') ?? 0);
+  if (declaredLen > MAX_TELEMETRY_BYTES) {
+    return new Response(null, { status: 413, headers: corsHeaders(origin) });
+  }
+
+  let rawText = '';
+  try {
+    rawText = await request.text();
+  } catch {
+    return new Response(null, { status: 400, headers: corsHeaders(origin) });
+  }
+  if (rawText.length === 0 || rawText.length > MAX_TELEMETRY_BYTES) {
+    return new Response(null, { status: 413, headers: corsHeaders(origin) });
+  }
+
+  let body: Record<string, unknown>;
+  try {
+    const parsed = JSON.parse(rawText) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return new Response(null, { status: 400, headers: corsHeaders(origin) });
+    }
+    body = parsed as Record<string, unknown>;
+  } catch {
+    return new Response(null, { status: 400, headers: corsHeaders(origin) });
+  }
+
+  try {
+    if (body.kind === 'event') {
+      const eventName = typeof body.eventName === 'string' ? body.eventName : '';
+      if (!ALLOWED_EVENT_SET.has(eventName)) {
+        return new Response(null, { status: 400, headers: corsHeaders(origin) });
+      }
+      const variant =
+        typeof body.variant === 'string' ? body.variant.replace(/[^a-zA-Z0-9:_-]/g, '').slice(0, 32) : '';
+      await callSupabaseRpc(env, 'increment_analytics_event', {
+        p_event_name: eventName,
+        p_variant: variant,
+      });
+      return new Response(null, { status: 204, headers: corsHeaders(origin) });
+    }
+
+    if (body.kind === 'trip_outcome') {
+      const cc = typeof body.countryCode === 'string' ? body.countryCode : '';
+      const suggested = Number(body.suggestedItemId);
+      const actualRaw = body.actualItemId === null || body.actualItemId === undefined ? null : Number(body.actualItemId);
+      const outcome = typeof body.outcome === 'string' ? body.outcome : '';
+      const stockBucket = typeof body.predictedStockBucket === 'string' ? body.predictedStockBucket : 'unknown';
+      const ageBucket = typeof body.dataAgeBucket === 'string' ? body.dataAgeBucket : 'unknown';
+      const mode = body.plannerMode === 'beta' ? 'beta' : body.plannerMode === 'classic' ? 'classic' : '';
+      const method = typeof body.travelMethod === 'string' ? body.travelMethod : '';
+      const timeIso = typeof body.timeBucketIso === 'string' ? body.timeBucketIso : '';
+      const timeMs = Date.parse(timeIso);
+
+      if (
+        !ALLOWED_COUNTRY_SET.has(cc) ||
+        !Number.isInteger(suggested) || suggested <= 0 || suggested >= 100000 ||
+        (actualRaw !== null && (!Number.isInteger(actualRaw) || actualRaw <= 0 || actualRaw >= 100000)) ||
+        !ALLOWED_OUTCOMES.has(outcome) ||
+        !ALLOWED_STOCK_BUCKETS.has(stockBucket) ||
+        !ALLOWED_AGE_BUCKETS.has(ageBucket) ||
+        !mode ||
+        !ALLOWED_METHODS.has(method) ||
+        !Number.isFinite(timeMs)
+      ) {
+        return new Response(null, { status: 400, headers: corsHeaders(origin) });
+      }
+
+      await callSupabaseRpc(env, 'record_trip_outcome', {
+        p_country_code: cc,
+        p_suggested_item_id: suggested,
+        p_actual_item_id: actualRaw,
+        p_outcome: outcome,
+        p_predicted_stock_bucket: stockBucket,
+        p_data_age_bucket: ageBucket,
+        p_planner_mode: mode,
+        p_travel_method: method,
+        p_time_bucket: new Date(Math.floor(timeMs / 900_000) * 900_000).toISOString(),
+      });
+      return new Response(null, { status: 204, headers: corsHeaders(origin) });
+    }
+
+    return new Response(null, { status: 400, headers: corsHeaders(origin) });
+  } catch (err) {
+    console.error(JSON.stringify({ event: 'telemetry_rpc_error', error: String(err).slice(0, 200) }));
+    return new Response(null, { status: 500, headers: corsHeaders(origin) });
+  }
+}
+
 export default {
   async scheduled(event: ScheduledEvent, env: Env, _ctx: ExecutionContext): Promise<void> {
     if (!env.SUPABASE_URL || !getSupabaseServerKey(env)) {
@@ -347,7 +523,8 @@ export default {
     const minute = scheduledDate.getUTCMinutes();
     const hour = scheduledDate.getUTCHours();
 
-    const tasks: Array<Promise<unknown>> = [syncForeignStocks(env)];
+    const stockPromise = syncForeignStocks(env);
+    const tasks: Array<Promise<unknown>> = [stockPromise];
     if (minute % 10 === 0) tasks.push(syncMarketPrices(env));
     if (minute % 30 === 0) {
       tasks.push(syncFlightClubPrices(env));
@@ -357,6 +534,39 @@ export default {
     if (hour === 3 && minute === 27) tasks.push(runRetentionPrune(env));
 
     const results = await Promise.all(tasks);
+    const stockRes = (await stockPromise) as { ok?: boolean; error?: string };
+    if (stockRes?.ok) {
+      stockFailureStreak = 0;
+    } else {
+      stockFailureStreak += 1;
+      if (stockFailureStreak >= 3) {
+        await sendEmailAlert(
+          env,
+          'stocks_down',
+          `Stock poller failing (${stockFailureStreak}× streak)`,
+          `torn-poller-cloudflare failed ${stockFailureStreak} consecutive stock syncs.\nLast error: ${stockRes?.error ?? 'unknown'}\nTime: ${scheduledDate.toISOString()}`,
+        );
+      }
+    }
+
+    if (minute === 42) {
+      try {
+        const health = await callSupabaseRpc<{ db_bytes?: number }>(env, 'get_db_health', {});
+        const dbBytes = Number(health?.db_bytes ?? 0);
+        if (dbBytes > DB_ALERT_BYTES) {
+          const mb = (dbBytes / (1024 * 1024)).toFixed(1);
+          await sendEmailAlert(
+            env,
+            'db_high',
+            `Supabase DB at ${mb} MB (> 400 MB)`,
+            `torn-travel-db reached ${mb} MB of the 500 MB Free Plan limit at ${scheduledDate.toISOString()}. Check prune_stock_history() and stock_events retention.`,
+          );
+        }
+      } catch (err) {
+        console.error(JSON.stringify({ event: 'db_health_check_error', error: String(err).slice(0, 200) }));
+      }
+    }
+
     console.log(
       JSON.stringify({ event: 'worker_cycle_complete', scheduledAt: scheduledDate.toISOString(), results }),
     );
@@ -364,6 +574,10 @@ export default {
 
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
+    if (url.pathname === '/telemetry') {
+      return handleTelemetry(request, env);
+    }
+
     if (url.pathname === '/health' || url.pathname === '/') {
       const activeKey = getSupabaseServerKey(env);
       return Response.json({
@@ -383,6 +597,8 @@ export default {
           tradersEnabled: Boolean(env.TORN_EXCHANGE_API_KEY),
           cityShopDailyEnabled: Boolean(env.TORN_PUBLIC_API_KEY),
         },
+        telemetryEnabled: true,
+        alertsEnabled: Boolean(env.RESEND_API_KEY && env.ALERT_EMAIL_TO),
       });
     }
 

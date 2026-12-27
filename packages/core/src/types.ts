@@ -342,6 +342,8 @@ export interface UserTravelStatus {
   bagCapacitySpecial?: number;
   bagUsedSlots?: number;
   bagFreeSlots?: number;
+  /** In-memory only item IDs currently inside travel inventory (never stored or transmitted raw). */
+  bagItemIds?: number[];
   companySpecialHint?: CompanySpecial;
   travelMethodHint?: TravelMethod;
   mailingBookHint?: boolean;
