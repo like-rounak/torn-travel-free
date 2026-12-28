@@ -765,10 +765,10 @@ export const SettingsPanel = memo(function SettingsPanel({
           </div>
         </div>
 
-        {/* Zero-DB cross-device settings transfer (API key excluded) */}
+        {/* Cross-device settings transfer (API key excluded) */}
         <div className="space-y-2 border-t border-[#1c2027] pt-3.5">
           <div className="flex items-center justify-between gap-2 text-[12px]">
-            <span className="text-[#7c8596]">Move settings (no DB)</span>
+            <span className="text-[#7c8596]">Move settings</span>
             <div className="flex items-center gap-2">
               <button
                 type="button"

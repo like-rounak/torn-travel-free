@@ -35,6 +35,8 @@ const ALLOWED_AGE_BUCKETS = new Set(['unknown', '0-2m', '3-5m', '6-15m', '16m+']
 const ALLOWED_METHODS = new Set(['standard', 'airstrip', 'private', 'business']);
 const MAX_TELEMETRY_BYTES = 512;
 const DB_ALERT_BYTES = 400 * 1024 * 1024; // 400 MB (80% of 500 MB Free Plan)
+const ADMIN_TORN_ID = 3815420; // Lithium69
+const TOP_TRADERS_COUNT = 20;
 
 let stockFailureStreak = 0;
 let telemetryHits: number[] = [];
@@ -209,11 +211,14 @@ async function syncTraderPrices(env: Env) {
       };
       for (const [idStr, entry] of Object.entries(j.data ?? {})) {
         const id = Number(idStr);
-        const prices = (entry.traders ?? [])
+        // Take the top 20 traders (highest buying prices) and average them — never simple (min+max)/2.
+        const topPrices = (entry.traders ?? [])
           .map((t) => Number(t.price))
-          .filter((p) => Number.isFinite(p) && p > 0);
-        if (id > 0 && prices.length > 0) {
-          const avg = Math.round(prices.reduce((a, b) => a + b, 0) / prices.length);
+          .filter((p) => Number.isFinite(p) && p > 0)
+          .sort((a, b) => b - a)
+          .slice(0, TOP_TRADERS_COUNT);
+        if (id > 0 && topPrices.length > 0) {
+          const avg = Math.round(topPrices.reduce((a, b) => a + b, 0) / topPrices.length);
           rowsById.set(id, {
             item_id: id,
             item_name: String(entry.item ?? '').trim() || `Item #${id}`,
@@ -513,6 +518,125 @@ async function handleTelemetry(request: Request, env: Env): Promise<Response> {
   }
 }
 
+async function callSupabaseGet<T = unknown>(env: Env, pathAndQuery: string): Promise<T> {
+  const key = getSupabaseServerKey(env);
+  if (!key) throw new Error('Missing SUPABASE_SECRET_KEY.');
+  const res = await fetchWithTimeout(`${env.SUPABASE_URL.replace(/\/$/, '')}/rest/v1/${pathAndQuery}`, {
+    method: 'GET',
+    headers: buildSupabaseHeaders(key),
+  });
+  if (!res.ok) {
+    throw new Error(`Supabase GET ${pathAndQuery} failed (${res.status}): ${(await res.text()).slice(0, 200)}`);
+  }
+  return (await res.json()) as T;
+}
+
+function adminCorsHeaders(origin: string | null): Record<string, string> {
+  return {
+    'Access-Control-Allow-Origin': origin ?? '*',
+    'Access-Control-Allow-Methods': 'GET, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, X-Torn-Api-Key',
+    'Access-Control-Max-Age': '3600',
+    Vary: 'Origin',
+  };
+}
+
+/**
+ * Verifies the caller's Torn API key directly with api.torn.com (never logged or stored)
+ * and restricts access strictly to Lithium69 (player_id === 3815420).
+ */
+async function handleAdminSummary(request: Request, env: Env): Promise<Response> {
+  const origin = request.headers.get('Origin');
+  if (!isAllowedOrigin(origin, env)) {
+    return new Response(null, { status: 403 });
+  }
+  if (request.method === 'OPTIONS') {
+    return new Response(null, { status: 204, headers: adminCorsHeaders(origin) });
+  }
+  if (request.method !== 'GET') {
+    return new Response(null, { status: 405, headers: adminCorsHeaders(origin) });
+  }
+
+  const tornKey = (request.headers.get('X-Torn-Api-Key') ?? '').trim();
+  if (!tornKey || tornKey.length < 8) {
+    return Response.json({ error: 'Missing Torn API key.' }, { status: 401, headers: adminCorsHeaders(origin) });
+  }
+
+  try {
+    const basicRes = await fetchWithTimeout(
+      `${EXTERNAL_APIS.TORN_API_V1}/user/?selections=basic&key=${encodeURIComponent(tornKey)}`,
+    );
+    if (!basicRes.ok) {
+      return Response.json({ error: 'Failed to verify key with Torn.' }, { status: 502, headers: adminCorsHeaders(origin) });
+    }
+    const basic = (await basicRes.json()) as { player_id?: number; name?: string; error?: { error?: string } };
+    if (basic.error) {
+      return Response.json({ error: basic.error.error || 'Invalid Torn API key.' }, { status: 401, headers: adminCorsHeaders(origin) });
+    }
+    if (Number(basic.player_id) !== ADMIN_TORN_ID) {
+      return Response.json({ error: 'Forbidden — admin access restricted.' }, { status: 403, headers: adminCorsHeaders(origin) });
+    }
+
+    const sinceDay = new Date(Date.now() - 30 * 86_400_000).toISOString().slice(0, 10);
+    const [dbHealth, analytics, accuracy, restockStats, itemsList] = await Promise.all([
+      callSupabaseRpc<Record<string, unknown>>(env, 'get_db_health', {}),
+      callSupabaseGet<Array<{ day: string; event_name: string; variant: string; hit_count: number }>>(
+        env,
+        `analytics_daily_events?day=gte.${sinceDay}&order=day.desc,hit_count.desc&limit=500`,
+      ),
+      callSupabaseGet<Array<Record<string, unknown>>>(env, 'v_prediction_accuracy?limit=200'),
+      callSupabaseGet<Array<{
+        country_code: string;
+        item_id: number;
+        restock_samples: number;
+        cycle_samples: number;
+        avg_restock_qty: number;
+        avg_restock_interval_min: number | null;
+        restock_interval_stddev_min: number | null;
+        avg_stock_duration_min: number | null;
+        avg_drain_per_min: number;
+        confidence: number;
+        predicted_next_restock_at: string | null;
+      }>>(
+        env,
+        'stock_restock_stats?restock_samples=gt.0&order=cycle_samples.desc,restock_samples.desc&limit=40',
+      ),
+      callSupabaseGet<Array<{ id: number; name: string }>>(env, 'items?select=id,name&limit=1000'),
+    ]);
+
+    const nameMap = new Map(itemsList.map((i) => [i.id, i.name]));
+    const velocity = restockStats.map((rs) => {
+      const avgInt = rs.avg_restock_interval_min;
+      const std = rs.restock_interval_stddev_min;
+      const cv = avgInt && avgInt > 0 && std !== null ? std / avgInt : null;
+      const sampleFactor = Math.min(1, (rs.cycle_samples || 0) / 10);
+      const stability = cv !== null ? Math.max(0.25, Math.min(1, 1 - cv * 0.65)) : 0.5;
+      const calibratedConf = Math.round(sampleFactor * stability * 100) / 100;
+      return {
+        ...rs,
+        item_name: nameMap.get(rs.item_id) ?? `#${rs.item_id}`,
+        calibrated_confidence: calibratedConf,
+      };
+    });
+
+    return Response.json(
+      {
+        admin: { playerId: basic.player_id, name: basic.name },
+        generatedAtIso: new Date().toISOString(),
+        dbHealth,
+        analytics,
+        accuracy,
+        velocity,
+      },
+      { headers: { ...adminCorsHeaders(origin), 'Cache-Control': 'no-store' } },
+    );
+  } catch (err) {
+    const safeMsg = String(err).replace(/key=[^&\s"']+/gi, 'key=[redacted]').slice(0, 200);
+    console.error(JSON.stringify({ event: 'admin_summary_error', error: safeMsg }));
+    return Response.json({ error: 'Internal admin summary error.' }, { status: 500, headers: adminCorsHeaders(origin) });
+  }
+}
+
 export default {
   async scheduled(event: ScheduledEvent, env: Env, _ctx: ExecutionContext): Promise<void> {
     if (!env.SUPABASE_URL || !getSupabaseServerKey(env)) {
@@ -576,6 +700,9 @@ export default {
     const url = new URL(request.url);
     if (url.pathname === '/telemetry') {
       return handleTelemetry(request, env);
+    }
+    if (url.pathname === '/admin/summary') {
+      return handleAdminSummary(request, env);
     }
 
     if (url.pathname === '/health' || url.pathname === '/') {

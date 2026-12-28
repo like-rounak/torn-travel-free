@@ -3,6 +3,7 @@ import { getOneWayFlightMinutes } from './travel.js';
 import { buildOutboundByCountry, solveCountryOutbound, type SolvedOutboundLeg } from './two-way.js';
 import type {
   AlternativeBagItem,
+  CarriedItemSaleValue,
   CompanySpecial,
   CountryCode,
   CurrentTravelState,
@@ -18,6 +19,7 @@ import type {
   ResolvedPriceSource,
   ReturnBeforeKey,
   StockForecastPoint,
+  TimelineIndicator,
   TravelMarketItem,
   TravelPlanResult,
 } from './types.js';
@@ -118,6 +120,32 @@ function bonusCategoryOf(special: CompanySpecial): ItemCategory | null {
   return null;
 }
 
+const QUARTER_HOUR_MS = 15 * 60_000;
+
+/** Snaps a timestamp to the nearest Torn quarter-hour UTC restock tick (:00/:15/:30/:45). */
+export function snapToQuarterHourUtc(ms: number): number {
+  return Math.round(ms / QUARTER_HOUR_MS) * QUARTER_HOUR_MS;
+}
+
+/**
+ * Calibrated confidence (0..1) combining sample count AND interval stability (CV = stddev / mean),
+ * avoiding 1.00 confidence on erratic items with huge stddev.
+ */
+export function computeAdjustedConfidence(
+  cycleSamples: number,
+  avgIntervalMin: number | null | undefined,
+  stddevMin: number | null | undefined,
+): number {
+  if (!cycleSamples || cycleSamples <= 0) return 0;
+  const sampleFactor = Math.min(1, cycleSamples / 10);
+  if (!avgIntervalMin || avgIntervalMin <= 0 || stddevMin === null || stddevMin === undefined) {
+    return Math.round(sampleFactor * 0.5 * 100) / 100;
+  }
+  const cv = Math.max(0, stddevMin) / avgIntervalMin;
+  const stability = Math.max(0.25, Math.min(1, 1 - cv * 0.65));
+  return Math.round(sampleFactor * stability * 100) / 100;
+}
+
 function getSawtoothParams(item: TravelMarketItem, nowMs: number) {
   const intervalMin =
     item.avg_restock_interval_min && item.avg_restock_interval_min >= 10
@@ -134,7 +162,7 @@ function getSawtoothParams(item: TravelMarketItem, nowMs: number) {
       : 0;
   const drainPerMin = rawDrain > 0 ? rawDrain : durDrain;
 
-  // Determine the next restock strictly >= nowMs (advance periodic cycle if stale)
+  // Determine the next restock strictly >= nowMs (advance periodic cycle if stale & snap to 15m tick)
   const explicitIso = item.predicted_next_restock_at ?? item.next_restock_at;
   let nextRestockMs = explicitIso ? Date.parse(explicitIso) : NaN;
   const lastRestockMs = item.last_restock_at ? Date.parse(item.last_restock_at) : NaN;
@@ -142,12 +170,12 @@ function getSawtoothParams(item: TravelMarketItem, nowMs: number) {
   if (intervalMin !== null) {
     const intervalMs = intervalMin * 60_000;
     if (!Number.isFinite(nextRestockMs) || nextRestockMs <= nowMs) {
-      if (Number.isFinite(lastRestockMs) && lastRestockMs > 0) {
-        const steps = Math.max(1, Math.ceil((nowMs - lastRestockMs) / intervalMs));
-        nextRestockMs = lastRestockMs + steps * intervalMs;
-      } else if (Number.isFinite(nextRestockMs) && nextRestockMs > 0) {
-        const steps = Math.max(1, Math.ceil((nowMs - nextRestockMs) / intervalMs));
-        nextRestockMs = nextRestockMs + steps * intervalMs;
+      const anchor = Number.isFinite(lastRestockMs) && lastRestockMs > 0 ? lastRestockMs : nextRestockMs;
+      if (Number.isFinite(anchor) && anchor > 0) {
+        const steps = Math.max(1, Math.ceil((nowMs - anchor) / intervalMs));
+        let candidate = snapToQuarterHourUtc(anchor + steps * intervalMs);
+        while (candidate <= nowMs) candidate += QUARTER_HOUR_MS;
+        nextRestockMs = candidate;
       } else {
         nextRestockMs = NaN;
       }
@@ -358,6 +386,78 @@ export function computeDeadlines(
   }
   markers.sort((a, b) => a.offsetMin - b.offsetMin);
   return markers;
+}
+
+/**
+ * Emits ALL upcoming player cooldown/bar/war/OC icons within the window for transparency.
+ * Unchecked rules are flagged `isEnforced: false` and do NOT restrict the travel plan.
+ */
+export function computeTimelineIndicators(
+  settings: PlannerSettings,
+  timing: PlayerTimingState | null | undefined,
+  startMs: number,
+  endMs: number,
+): TimelineIndicator[] {
+  if (!timing) return [];
+  const list: TimelineIndicator[] = [];
+  const push = (
+    key: TimelineIndicator['key'],
+    label: string,
+    rawMs: number | null,
+    isEnforced: boolean,
+    leewayMin = 0,
+  ) => {
+    if (!rawMs || !Number.isFinite(rawMs)) return;
+    const effectiveMs = rawMs + leewayMin * 60_000;
+    if (effectiveMs <= startMs || effectiveMs > endMs) return;
+    list.push({
+      key,
+      label,
+      atIso: new Date(rawMs).toISOString(),
+      effectiveAtIso: new Date(effectiveMs).toISOString(),
+      offsetMin: Math.max(1, Math.floor((effectiveMs - startMs) / 60_000)),
+      isEnforced,
+    });
+  };
+
+  const cdEntries: Array<[ReturnBeforeKey, number | null]> = [
+    ['drug', timing.drugCooldownSec && timing.drugCooldownSec > 0 ? startMs + timing.drugCooldownSec * 1000 : null],
+    ['medical', timing.medicalCooldownSec && timing.medicalCooldownSec > 0 ? startMs + timing.medicalCooldownSec * 1000 : null],
+    ['booster', timing.boosterCooldownSec && timing.boosterCooldownSec > 0 ? startMs + timing.boosterCooldownSec * 1000 : null],
+    ['oc', timing.ocReadyAtIso ? Date.parse(timing.ocReadyAtIso) : null],
+    ['rankedWar', timing.rankedWarStartAtIso ? Date.parse(timing.rankedWarStartAtIso) : null],
+  ];
+  for (const [key, rawMs] of cdEntries) {
+    const rule = settings.returnBefore?.[key];
+    push(key, DEADLINE_LABELS[key], rawMs, Boolean(rule?.enabled), rule?.enabled ? Number(rule.leewayMinutes) || 0 : 0);
+  }
+
+  // Natural Energy full ETA
+  if (
+    typeof timing.energyMax === 'number' &&
+    typeof timing.energyCurrent === 'number' &&
+    timing.energyCurrent < timing.energyMax
+  ) {
+    const inc = timing.energyIncrement ?? 5;
+    const intSec = timing.energyIntervalSec ?? (timing.isDonator ? 600 : 900);
+    const ticks = Math.ceil((timing.energyMax - timing.energyCurrent) / Math.max(1, inc));
+    push('energyFull', 'Energy full', startMs + ticks * intSec * 1000, settings.wasteEnergyLimit !== null);
+  }
+
+  // Natural Nerve full ETA
+  if (
+    typeof timing.nerveMax === 'number' &&
+    typeof timing.nerveCurrent === 'number' &&
+    timing.nerveCurrent < timing.nerveMax
+  ) {
+    const inc = timing.nerveIncrement ?? 1;
+    const intSec = timing.nerveIntervalSec ?? 300;
+    const ticks = Math.ceil((timing.nerveMax - timing.nerveCurrent) / Math.max(1, inc));
+    push('nerveFull', 'Nerve full', startMs + ticks * intSec * 1000, settings.wasteNerveLimit !== null);
+  }
+
+  list.sort((a, b) => a.offsetMin - b.offsetMin);
+  return list;
 }
 
 export function computePlanningWindow(
@@ -836,6 +936,7 @@ export function generateTravelPlan(
   const totalMinutes =
     deadlines.length > 0 ? Math.max(1, Math.min(rawTotalMinutes, deadlines[0].offsetMin)) : rawTotalMinutes;
   const endMs = startMs + totalMinutes * 60_000;
+  const indicators = computeTimelineIndicators(settings, options.timing, startMs, endMs);
   const maxRoundTripMinutes = computeMaxRoundTripMinutes(settings, options.timing);
   const transferMin = Math.max(0, Math.floor(settings.transferMinutes || 0));
   const bctPrice =
@@ -959,6 +1060,53 @@ export function generateTravelPlan(
           !settings.disabledItemIds.includes(e.item.item_id),
       );
       const isNearLanding = currentTravel.status === 'in_abroad' || arrivalOffset <= 10;
+
+      // Value currently carried travel-bag items if flying/abroad in BETA two-way mode
+      const currentCarryItems: CarriedItemSaleValue[] = [];
+      let currentCarryRevenue = 0;
+      if (twoWayEnabled && options.carriedBagItems && options.carriedBagItems.length > 0) {
+        const destCatalog = options.foreignCatalog!.filter((f) => f.country_code === cc);
+        const byItemId = new Map(destCatalog.map((f) => [f.item_id, f]));
+        for (const held of options.carriedBagItems) {
+          const entry = byItemId.get(held.itemId);
+          if (entry) {
+            const hasLiveBm =
+              entry.is_black_market && typeof entry.live_cost === 'number' && entry.live_cost > 0;
+            const sellPrice = hasLiveBm
+              ? Math.round(entry.live_cost!)
+              : Math.round(entry.static_sell_price);
+            const revenue = sellPrice > 0 ? sellPrice * held.qty : 0;
+            currentCarryRevenue += revenue;
+            currentCarryItems.push({
+              itemId: held.itemId,
+              itemName: held.itemName,
+              qty: held.qty,
+              sellPrice,
+              revenue,
+              priceIsLive: hasLiveBm,
+              shopName: entry.shop_name,
+              sellableHere: sellPrice > 0,
+            });
+          } else {
+            currentCarryItems.push({
+              itemId: held.itemId,
+              itemName: held.itemName,
+              qty: held.qty,
+              sellPrice: 0,
+              revenue: 0,
+              priceIsLive: false,
+              shopName: 'Not bought here',
+              sellableHere: false,
+            });
+          }
+        }
+      }
+
+      const activeCashBudget =
+        currentTripCashLimit === null
+          ? null
+          : currentTripCashLimit + currentCarryRevenue;
+
       const cands = makeBagCandidates(
         rawGroup,
         settings.respectAbroadStock,
@@ -967,46 +1115,54 @@ export function generateTravelPlan(
         undefined,
         isNearLanding,
       );
-      const bag = solveCountryBag(cands, settings, currentTripCashLimit);
+      const bag = solveCountryBag(cands, settings, activeCashBudget);
 
       for (const bi of bag.items) {
         const k = `${cc}:${bi.itemId}`;
         initialConsumed.set(k, (initialConsumed.get(k) ?? 0) + bi.qty);
       }
 
-      trips.push(
-        toPlannedTrip({
-          tripNumber: 1,
-          countryCode: cc,
-          bag,
-          outbound: twoWayEnabled
-            ? {
-                items: [],
-                totalQty: 0,
-                totalCost: 0,
-                totalRevenue: 0,
-                profit: 0,
-                cityQtyUsed: 0,
-                noOutboundReason:
-                  currentTravel.status === 'in_abroad' ? 'Already abroad' : 'Already in flight',
-              }
-            : null,
-          departMs: startMs,
-          landMs,
-          returnMs: new Date(landMs + returnOneWay * 60000).getTime(),
-          oneWayMinutes: returnOneWay,
-          durationMinutes: Math.min(totalMinutes, fullDur),
-          bctCost: 0, // Already flying/abroad — no extra BCT required
-          isCurrentTrip: true,
-          currentPhase: currentTravel.status,
-          isRehab: false,
-          isOneWayEnd: false,
-          note:
-            currentTravel.status === 'in_abroad'
-              ? 'Currently abroad — buy this load before flying back'
-              : `In flight (lands in ${arrivalOffset}m) — buy on arrival`,
-        }),
-      );
+      const plannedCurrent = toPlannedTrip({
+        tripNumber: 1,
+        countryCode: cc,
+        bag,
+        outbound: twoWayEnabled
+          ? {
+              items: [],
+              totalQty: 0,
+              totalCost: 0,
+              totalRevenue: currentCarryRevenue,
+              profit: 0,
+              cityQtyUsed: 0,
+              noOutboundReason:
+                currentCarryItems.length > 0
+                  ? null
+                  : currentTravel.status === 'in_abroad'
+                    ? 'Already abroad'
+                    : 'Already in flight',
+            }
+          : null,
+        departMs: startMs,
+        landMs,
+        returnMs: new Date(landMs + returnOneWay * 60000).getTime(),
+        oneWayMinutes: returnOneWay,
+        durationMinutes: Math.min(totalMinutes, fullDur),
+        bctCost: 0,
+        isCurrentTrip: true,
+        currentPhase: currentTravel.status,
+        isRehab: false,
+        isOneWayEnd: false,
+        note:
+          currentTravel.status === 'in_abroad'
+            ? 'Currently abroad — buy this load before flying back'
+            : `In flight (lands in ${arrivalOffset}m) — buy on arrival`,
+      });
+      if (twoWayEnabled && currentCarryItems.length > 0) {
+        plannedCurrent.currentCarryItems = currentCarryItems;
+        plannedCurrent.currentCarryRevenue = currentCarryRevenue;
+        plannedCurrent.totalCashNeeded = Math.max(0, bag.totalCost - currentCarryRevenue);
+      }
+      trips.push(plannedCurrent);
       startOffset = fullDur;
     }
   }
@@ -1455,6 +1611,7 @@ export function generateTravelPlan(
     totalWindowMinutes: totalMinutes,
     maxRoundTripMinutes,
     deadlines,
+    indicators,
     bctPrice,
     trips: enrichedTrips,
     summary: {

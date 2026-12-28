@@ -160,6 +160,34 @@ export interface AlternativeBagItem {
   forecastSeries: StockForecastPoint[];
 }
 
+export type IndicatorKey = ReturnBeforeKey | 'energyFull' | 'nerveFull';
+
+export interface TimelineIndicator {
+  key: IndicatorKey;
+  label: string;
+  atIso: string;
+  effectiveAtIso: string;
+  offsetMin: number;
+  isEnforced: boolean;
+}
+
+export interface CarriedBagItem {
+  itemId: number;
+  itemName: string;
+  qty: number;
+}
+
+export interface CarriedItemSaleValue {
+  itemId: number;
+  itemName: string;
+  qty: number;
+  sellPrice: number;
+  revenue: number;
+  priceIsLive: boolean;
+  shopName: string;
+  sellableHere: boolean;
+}
+
 export interface DeadlineMarker {
   key: ReturnBeforeKey;
   label: string;
@@ -285,6 +313,9 @@ export interface PlannedTrip {
   outboundProfit?: number;
   noOutboundReason?: string | null;
   inboundProfit?: number;
+  /** Live sellback valuation of items currently in the player's travel bag for the active trip (BETA). */
+  currentCarryItems?: CarriedItemSaleValue[];
+  currentCarryRevenue?: number;
   primaryItemId?: number | null;
   predictedStockOnLanding?: number | null;
   worstCaseStockOnLanding?: number | null;
@@ -306,6 +337,8 @@ export interface TravelPlanResult {
   totalWindowMinutes: number;
   maxRoundTripMinutes: number | null;
   deadlines: DeadlineMarker[];
+  /** All upcoming player cooldown/bar/war/OC icons within the window (info-only unless enforced). */
+  indicators?: TimelineIndicator[];
   bctPrice: number;
   trips: PlannedTrip[];
   summary: {
@@ -352,6 +385,8 @@ export interface UserTravelStatus {
   bagFreeSlots?: number;
   /** In-memory only item IDs currently inside travel inventory (never stored or transmitted raw). */
   bagItemIds?: number[];
+  /** In-memory only grouped items currently in travel inventory (for BETA active-flight sell value). */
+  bagItems?: CarriedBagItem[];
   companySpecialHint?: CompanySpecial;
   travelMethodHint?: TravelMethod;
   mailingBookHint?: boolean;
@@ -370,6 +405,8 @@ export interface PlannerOptions {
   foreignCatalog?: ForeignSellCatalogItem[];
   outboundBuySource?: OutboundBuySource;
   respectCityBuyCap?: boolean;
+  /** In-memory carried bag items for valuing what the player can sell abroad on Trip #1 (BETA). */
+  carriedBagItems?: CarriedBagItem[];
 }
 
 export type OutboundBuySource =

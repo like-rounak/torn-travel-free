@@ -1,16 +1,42 @@
 'use client';
 
 import { memo, useState } from 'react';
-import { ArrowDownUp, Check, Copy, Download, ExternalLink, EyeOff, Flag, Pill } from 'lucide-react';
+import {
+  Activity,
+  ArrowDownUp,
+  Check,
+  Copy,
+  Download,
+  ExternalLink,
+  EyeOff,
+  Flag,
+  Flame,
+  Pill,
+  ShieldAlert,
+  Syringe,
+  Users,
+  Zap,
+} from 'lucide-react';
 import {
   tornItemImageUrl,
   type EvaluatedMarketItem,
+  type IndicatorKey,
   type OutboundBuySource,
   type PlannedTrip,
   type PlannerSettings,
   type StockForecastPoint,
   type TravelPlanResult,
 } from '@torn-travel/core';
+
+const INDICATOR_META: Record<IndicatorKey, { Icon: React.ComponentType<{ className?: string }>; activeCls: string; mutedCls: string; lineCls: string }> = {
+  drug: { Icon: Pill, activeCls: 'text-[#4ade80]', mutedCls: 'text-[#4ade80]/55', lineCls: 'bg-[#4ade80]/40' },
+  medical: { Icon: Syringe, activeCls: 'text-[#93c5fd]', mutedCls: 'text-[#93c5fd]/55', lineCls: 'bg-[#93c5fd]/40' },
+  booster: { Icon: Flame, activeCls: 'text-[#f87171]', mutedCls: 'text-[#f87171]/55', lineCls: 'bg-[#f87171]/40' },
+  oc: { Icon: Users, activeCls: 'text-[#e2e8f0]', mutedCls: 'text-[#94a3b8]/55', lineCls: 'bg-[#cbd5e1]/35' },
+  rankedWar: { Icon: ShieldAlert, activeCls: 'text-[#f87171]', mutedCls: 'text-[#f87171]/55', lineCls: 'bg-[#f87171]/40' },
+  energyFull: { Icon: Zap, activeCls: 'text-[#4ade80]', mutedCls: 'text-[#4ade80]/55', lineCls: 'bg-[#4ade80]/30' },
+  nerveFull: { Icon: Activity, activeCls: 'text-[#fb923c]', mutedCls: 'text-[#fb923c]/55', lineCls: 'bg-[#fb923c]/30' },
+};
 import { formatClock, formatDurationShort, formatMoney } from '@/lib/format';
 import { trackEvent } from '@/lib/telemetry';
 import {
@@ -169,23 +195,40 @@ function PredictionTimeline({
           <div className="absolute bottom-[13px] left-0 h-2 w-2 rounded-full border border-[#4ade80] bg-[#0c0e11]" />
           <div className="absolute right-0 bottom-[13px] h-2 w-2 rounded-full border border-[#f87171] bg-[#0c0e11]" />
 
-          {/* Deadlines */}
-          {plan.deadlines.map((d) => (
-            <div
-              key={d.key}
-              style={{ left: pctOf(d.offsetMin) }}
-              title={`${d.label} at ${formatClock(d.effectiveAtIso, settings.timeDisplay, settings.clockFormat)}`}
-              className="absolute top-0 bottom-0 -translate-x-1/2"
-            >
-              <div className="flex flex-col items-center">
-                <span className="font-mono-num text-[10px] text-[#4ade80]">
-                  {formatClock(d.effectiveAtIso, settings.timeDisplay, settings.clockFormat)}
-                </span>
-                <Pill className="mt-0.5 h-3 w-3 text-[#4ade80]" />
+          {/* Player Cooldown / Bar / OC / War Indicators (always visible when available; dimmed if info-only) */}
+          {(plan.indicators ?? plan.deadlines.map((d) => ({ ...d, isEnforced: true }))).map((ind) => {
+            const meta = INDICATOR_META[ind.key];
+            const Icon = meta.Icon;
+            const timeText = formatClock(ind.effectiveAtIso, settings.timeDisplay, settings.clockFormat);
+            return (
+              <div
+                key={`${ind.key}-${ind.offsetMin}`}
+                style={{ left: pctOf(ind.offsetMin) }}
+                title={`${ind.label} at ${timeText}${ind.isEnforced ? ' (enforced limit)' : ' (info only — not limiting trips)'}`}
+                className="absolute top-0 bottom-0 -translate-x-1/2"
+              >
+                <div className="flex flex-col items-center">
+                  <span
+                    className={`font-mono-num text-[10px] ${
+                      ind.isEnforced ? meta.activeCls : 'text-[#677080]'
+                    }`}
+                  >
+                    {timeText}
+                  </span>
+                  <Icon
+                    className={`mt-0.5 h-3 w-3 ${
+                      ind.isEnforced ? meta.activeCls : meta.mutedCls
+                    }`}
+                  />
+                </div>
+                <div
+                  className={`mx-auto mt-0.5 h-6 w-px ${
+                    ind.isEnforced ? meta.lineCls : 'border-l border-dashed border-[#4c5463]/60'
+                  }`}
+                />
               </div>
-              <div className="mx-auto mt-0.5 h-6 w-px bg-[#4ade80]/40" />
-            </div>
-          ))}
+            );
+          })}
 
           {/* Trip Nodes */}
           {tripSlices.map(({ trip, land, dep, ret }) => (
@@ -454,12 +497,6 @@ export const TravelPlanView = memo(function TravelPlanView({
             {formatClock(plan.effectiveEndIso, settings.timeDisplay, settings.clockFormat)} ·{' '}
             {formatDurationShort(plan.totalWindowMinutes)} {settings.timeDisplay === 'tct' ? 'TCT' : 'local'}
           </span>
-          <span className="text-[12px] text-[#7c8596]">
-            {settings.bagMode === 'mixed' ? 'Mixed (current) · single (future)' : 'Single item'}
-            {settings.respectAbroadStock ? ' · stock-aware · ±3% buffer' : ' · unbounded'}
-            {betaMode ? ' · live outbound + predicted return' : ''}
-            {hasActiveFlight ? ' · active flight locked' : ''}
-          </span>
         </div>
 
         <div className="flex flex-wrap items-center gap-3 text-[12px] sm:gap-4">
@@ -631,7 +668,27 @@ export const TravelPlanView = memo(function TravelPlanView({
                 </div>
                 {betaMode && (
                   <div className="mb-1 flex flex-col gap-0.5 pl-4 text-[12px]">
-                    {!trip.outboundItems || trip.outboundItems.length === 0 ? (
+                    {trip.currentCarryItems && trip.currentCarryItems.length > 0 ? (
+                      <>
+                        {trip.currentCarryItems.map((ci) => (
+                          <div key={`carry-${ci.itemId}`} className="flex flex-wrap items-center gap-1.5">
+                            <span className="rounded bg-[#3b82f6]/15 px-1 py-0.5 text-[9px] font-medium text-[#93c5fd]">
+                              Carrying
+                            </span>
+                            <span className="font-mono-num text-[#9aa3b2]">{ci.qty}×</span>
+                            <span className="text-[#eceef2]">{ci.itemName}</span>
+                            <span className="font-mono-num text-[10px] text-[#4ade80]">
+                              {ci.sellableHere ? formatMoney(ci.revenue) : 'not sold here'}
+                            </span>
+                          </div>
+                        ))}
+                        {(trip.currentCarryRevenue ?? 0) > 0 && (
+                          <div className="font-mono-num text-[11px] text-[#4ade80]">
+                            If sold: +{formatMoney(trip.currentCarryRevenue)} cash
+                          </div>
+                        )}
+                      </>
+                    ) : !trip.outboundItems || trip.outboundItems.length === 0 ? (
                       <div className="text-[11px] text-[#677080]">
                         Out: {trip.isCurrentTrip ? (trip.noOutboundReason ?? 'Already traveling') : 'Fly empty'}
                       </div>
@@ -779,7 +836,31 @@ export const TravelPlanView = memo(function TravelPlanView({
                   </td>
                   {betaMode && (
                     <td className="px-3 py-3 align-top">
-                      {!trip.outboundItems || trip.outboundItems.length === 0 ? (
+                      {trip.currentCarryItems && trip.currentCarryItems.length > 0 ? (
+                        <div className="flex flex-col gap-0.5">
+                          {trip.currentCarryItems.map((ci) => (
+                            <div
+                              key={ci.itemId}
+                              title={`${ci.shopName}${ci.sellableHere ? ` · ${formatMoney(ci.sellPrice)}/unit (${ci.priceIsLive ? 'live Black Market' : '75% shop'})` : ''}`}
+                              className="inline-flex items-center gap-1.5 whitespace-nowrap"
+                            >
+                              <span className="rounded bg-[#3b82f6]/15 px-1 py-0.5 text-[9px] font-medium text-[#93c5fd]">
+                                Carrying
+                              </span>
+                              <span className="font-mono-num text-[#9aa3b2]">{ci.qty}×</span>
+                              <span className="text-[#eceef2]">{ci.itemName}</span>
+                              <span className={`font-mono-num text-[11px] ${ci.sellableHere ? 'text-[#4ade80]' : 'text-[#677080]'}`}>
+                                {ci.sellableHere ? formatMoney(ci.revenue) : 'not sold here'}
+                              </span>
+                            </div>
+                          ))}
+                          {(trip.currentCarryRevenue ?? 0) > 0 && (
+                            <div className="font-mono-num text-[11px] text-[#4ade80]">
+                              If sold: +{formatMoney(trip.currentCarryRevenue)} cash
+                            </div>
+                          )}
+                        </div>
+                      ) : !trip.outboundItems || trip.outboundItems.length === 0 ? (
                         <span className="text-[12px] text-[#555d6e]">
                           {trip.isCurrentTrip ? (trip.noOutboundReason ?? 'Already traveling') : 'Fly empty'}
                         </span>

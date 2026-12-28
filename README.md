@@ -1,47 +1,49 @@
-# TornTravel Monorepo
+# torn.travel
 
-Free, minimalist **Torn City Travel 2.0** route planner with sawtooth stock predictions, live **BETA** two-way trading, local-only API key privacy, and anonymous accuracy telemetry — built in a **pnpm monorepo**.
+A free, minimalist **Torn City Travel 2.0** route planner. Pick your capacity, travel method, and horizon — it finds the most profitable multi-trip plan across all 11 destinations using live stock, restock predictions, and optional two-way selling (`BETA`).
 
-## Architecture
+- **100% Free & No Ads**: No subscriptions, no paywalls, no tracking cookies.
+- **Local-Only Privacy**: Your Torn API key stays strictly inside your browser's `localStorage` and calls `api.torn.com` directly over CORS — it never touches our backend or database.
+- **Mobile-First**: Clean card views on phones, compact planner tables on desktop.
+- **Decoupled & Resilient**: Public market/prediction engine runs independently from user planning and the frontend.
 
-- **`packages/core` (`@torn-travel/core`)**: Shared Travel 2.0 constants, Prombot + YATA normalizer, DP + beam-search mixed/single planner, live-only two-way solver, Torn perks/status parser, PII-free telemetry outcome classifier, and unit tests.
-- **`apps/worker` (`@torn-travel/worker`)**: Stateless Cloudflare Worker poller & telemetry relay:
-  - Every `1m`: Prombot + YATA merged foreign stocks → `ingest_stock_snapshot` (DB-deduplicated).
-  - Every `10m`: Weav3r market + bazaar averages.
-  - Every `30m`: Flight Club payouts (+ Torn Exchange traders if `TORN_EXCHANGE_API_KEY` is set).
-  - Daily `00:15 UTC`: Domestic City Shop & foreign shop buyback catalogs via Torn API v2 (if `TORN_PUBLIC_API_KEY` is set).
-  - Daily `03:27 UTC`: Backup retention prune (`30d / 1.5M stock_events`, `30d / 50K trip_outcomes`, `365d analytics_daily_events`).
-  - `POST /telemetry`: Origin-checked, rate-limited, zero-PII relay keeping `apps/web` 100% secret-free.
-  - Optional email alerts via Resend (`RESEND_API_KEY` + `ALERT_EMAIL_TO`) when stocks fail 3× consecutively or DB exceeds `400 MB`.
-- **`apps/web` (`@torn-travel/web`)**: Next.js 15 App Router frontend deployed on **Vercel Hobby**:
-  - **Local-only API keys**: Stored solely in `localStorage`; browser calls `api.torn.com` directly over CORS (never stored in Supabase or sent to our backend).
-  - **Zero-DB cross-device settings**: `Export` / `Import` (`tt2:...`) diff code (API key excluded).
-  - **Strict CSP & security headers**, dynamic OG card, PWA manifest, `robots.txt` (blocking Anthropic/Claude crawlers), `sitemap.xml`, `/privacy`, `/terms`, custom `404`, and error boundaries.
-  - **Mobile-first (`390×844`)** card views + desktop tables, lazy-loaded modals/views, and `137 kB` First Load JS.
+---
 
-## Database (`saqrjdacdiaoebcapvuq` — `torn-travel-db`)
+## Architecture (Separated Layers)
 
-- **No user PII or API key tables**: `private` schema removed entirely.
-- **BRIN-indexed 30-day history**: `stock_events` keeps change-only events with a compact BRIN index on `recorded_at` (zero dead B-tree indexes), staying well inside the 500 MB Supabase Free Plan.
-- **Multi-source in-place pricing**: `market_prices` (overwritten on update) + `foreign_shop_prices` (`233` items across `11` countries).
-- **Bounded anonymous telemetry**: `analytics_daily_events` (~30 rows/day) and `trip_outcomes` (30d / 50K cap, 15-min UTC buckets, zero names/IDs/IPs) behind `service_role`-only RPCs + `v_prediction_accuracy`.
-- Legacy project `torn-stock-logger` (`lyrslbwzuypvdbrbptlv`) remains paused and untouched.
+Each layer fails independently so one issue never takes down the others:
 
-## Local Development
+1. **Prediction & Data Engine (`apps/worker` — Cloudflare Worker)**:
+   - Runs every minute independently of web traffic.
+   - Polls Prombot + YATA (stocks every `1m`), Weav3r (market + bazaar avg every `10m`), Flight Club (`30m`), Torn Exchange top-20 trader avg (`30m`, when `TORN_EXCHANGE_API_KEY` is set), and Torn API v2 City/foreign shop catalogs (daily `00:15 UTC`, when `TORN_PUBLIC_API_KEY` is set).
+   - Serves `POST /telemetry` (anonymous click/outcome relay) and `GET /admin/summary` (server-verified strictly for player ID `3815420`).
+   - Optional email alerts via Resend (`RESEND_API_KEY` + `ALERT_EMAIL_TO`) on `3×` stock failures or DB > `400 MB`.
+2. **Database (`saqrjdacdiaoebcapvuq` — Supabase Postgres)**:
+   - Stores **zero** user API keys, names, player IDs, or preferences.
+   - Holds current stocks (~250 rows), BRIN-indexed change-only `stock_events` (30d / 1.5M cap), lifetime `stock_restock_stats`, in-place multi-source `market_prices`, `foreign_shop_prices`, and bounded anonymous telemetry.
+   - Legacy `torn-stock-logger` (`lyrslbwzuypvdbrbptlv`) remains paused and untouched.
+3. **Planner Logic (`packages/core` — `@torn-travel/core`)**:
+   - Pure TypeScript library executed inside each user's browser CPU (zero per-user DB load!).
+   - Travel 2.0 base `10` capacity (+`5` PI/WLT/BCT, +`1/+2/+3` suitcases, +`5` flower/toy slots), quarter-hour UTC restock snapping, sawtooth multi-cycle forecasts, `±3%` variance buffer, and live outbound + predictive return `BETA` solver.
+4. **Frontend (`apps/web` — Next.js 15 on Vercel Hobby)**:
+   - Zero server secrets required. Single cached read endpoint (`/api/market`, `s-maxage=20`, `~19.5 KB` Brotli) with direct live fallback if DB is unreachable.
+   - Strict CSP locking `connect-src` to `'self'`, `api.torn.com`, Worker origin, and Cloudflare Web Analytics.
+   - Includes `/privacy`, `/terms`, PWA manifest, OG preview, custom `404`, error boundaries, and Claude-blocking `robots.txt`.
 
-1. Copy `apps/web/.env.example` to `apps/web/.env.local` and set:
-   - `NEXT_PUBLIC_SUPABASE_URL`
-   - `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` (`sb_publishable_...`)
-2. Run tests, build, and dev server:
+## Quick Start
 
 ```sh
 pnpm install
+cp apps/web/.env.example apps/web/.env.local
+# Fill NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY
 pnpm test
 pnpm typecheck
 pnpm dev
 ```
 
-## Branching
+## Branching & Contributing
 
 - `main` — production baseline deployed to Vercel Hobby.
 - `develop` — active development & preview branch.
+
+Contributions welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) before opening a PR.

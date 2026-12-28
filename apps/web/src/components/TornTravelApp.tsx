@@ -24,7 +24,6 @@ import {
   TORN_KEY_STORAGE_KEY,
   TornApiError,
   fetchTornUserSnapshotClient,
-  maskApiKey,
 } from '@/lib/torn-client';
 import { FiltersPanel } from './FiltersPanel';
 import { ItemsPanel } from './ItemsPanel';
@@ -387,6 +386,7 @@ export function TornTravelApp({
               foreignCatalog,
               outboundBuySource,
               respectCityBuyCap,
+              carriedBagItems: connected ? user?.bagItems : undefined,
             }
           : {}),
       }),
@@ -398,6 +398,7 @@ export function TornTravelApp({
       bctPrice,
       connected,
       user?.timing,
+      user?.bagItems,
       betaEnabled,
       foreignCatalog,
       outboundBuySource,
@@ -442,9 +443,9 @@ export function TornTravelApp({
         ? `Flying to ${user.destination}`
         : 'In flight';
 
-  const keyHint = apiKey ? maskApiKey(apiKey) : null;
   const staleAgeMin = Math.floor((minuteBucket - Date.parse(fetchedAtIso)) / 60_000);
   const isFeedStale = staleAgeMin >= STALE_DATA_MS / 60_000;
+  const userInitial = user?.name?.trim()?.[0]?.toUpperCase() || 'T';
 
   return (
     <div className="flex min-h-screen flex-col bg-[#0b0c0e]">
@@ -492,10 +493,25 @@ export function TornTravelApp({
             <button
               type="button"
               onClick={() => setShowKeyModal(true)}
-              className="flex items-center gap-1.5 rounded border border-[#20242c] bg-[#111317] px-2.5 py-1.5 text-[#9aa3b2] transition hover:border-[#3d4452] hover:text-[#eceef2]"
+              aria-label={connected ? `Profile (${user?.name ?? 'connected'})` : 'Connect Torn API key'}
+              title={connected ? `${user?.name ?? 'Profile'} · click to edit API key` : 'Connect Torn API key'}
+              className={
+                connected
+                  ? 'relative flex h-8 w-8 items-center justify-center rounded-full border border-[#4ade80]/50 bg-[#142019] text-[13px] font-semibold text-[#4ade80] transition hover:border-[#4ade80]'
+                  : 'flex items-center gap-1.5 rounded border border-[#20242c] bg-[#111317] px-2.5 py-1.5 text-[#9aa3b2] transition hover:border-[#3d4452] hover:text-[#eceef2]'
+              }
             >
-              <KeyRound className="h-3.5 w-3.5" />
-              <span>{connected ? keyHint ?? 'Key set' : 'API key'}</span>
+              {connected ? (
+                <>
+                  <span>{userInitial}</span>
+                  <span className="absolute -right-0.5 -bottom-0.5 h-2.5 w-2.5 rounded-full border-2 border-[#0b0c0e] bg-[#4ade80]" />
+                </>
+              ) : (
+                <>
+                  <KeyRound className="h-3.5 w-3.5" />
+                  <span>API key</span>
+                </>
+              )}
             </button>
           </div>
         </div>
@@ -599,7 +615,6 @@ export function TornTravelApp({
         <ApiKeyModal
           connected={connected}
           user={user}
-          keyHint={keyHint}
           activeTier={user?.accessLevel}
           connecting={connecting}
           authError={authError}

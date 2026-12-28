@@ -3,8 +3,10 @@ import { describe, it } from 'node:test';
 import {
   DEFAULT_PLANNER_SETTINGS,
   classifyTripOutcome,
+  computeAdjustedConfidence,
   computeDeadlines,
   computeMaxRoundTripMinutes,
+  computeTimelineIndicators,
   computeTwoWayTradePlan,
   decryptApiKey,
   encryptApiKey,
@@ -19,6 +21,7 @@ import {
   parseTornProfileStatus,
   predictStockAtTime,
   resolveEffectiveSellPrice,
+  snapToQuarterHourUtc,
 } from '@torn-travel/core';
 import type { TravelMarketItem } from '@torn-travel/core';
 
@@ -749,5 +752,113 @@ describe('anonymous telemetry & trip outcome classifier', () => {
     const empty = classifyTripOutcome(baseIntent, [206], t);
     assert.equal(empty.outcome, 'miss_empty');
     assert.equal(empty.actualItemId, null);
+  });
+});
+
+describe('timeline indicators, confidence calibration & active carried bag', () => {
+  it('shows unchecked cooldown/bar icons as info-only and calibrates confidence by stddev stability', () => {
+    const start = Date.parse('2026-12-28T06:00:00.000Z');
+    const end = start + 6 * 3600_000;
+    const inds = computeTimelineIndicators(
+      DEFAULT_PLANNER_SETTINGS,
+      {
+        medicalCooldownSec: 1800,
+        drugCooldownSec: 3600,
+        energyCurrent: 50,
+        energyMax: 100,
+        energyIncrement: 5,
+        energyIntervalSec: 900,
+        nerveCurrent: 45,
+        nerveMax: 55,
+        nerveIncrement: 1,
+        nerveIntervalSec: 300,
+      },
+      start,
+      end,
+    );
+    assert.ok(inds.some((i) => i.key === 'medical' && i.isEnforced === false));
+    assert.ok(inds.some((i) => i.key === 'drug' && i.isEnforced === false));
+    assert.ok(inds.some((i) => i.key === 'energyFull' && i.isEnforced === false));
+    assert.ok(inds.some((i) => i.key === 'nerveFull' && i.isEnforced === false));
+
+    // Quarter-hour snapping
+    assert.equal(
+      new Date(snapToQuarterHourUtc(Date.parse('2026-12-28T06:18:33.000Z'))).toISOString(),
+      '2026-12-28T06:15:00.000Z',
+    );
+    // Stable item beats erratic item even with same cycle count
+    const stable = computeAdjustedConfidence(20, 48, 11);
+    const erratic = computeAdjustedConfidence(20, 179, 122);
+    assert.ok(stable > erratic, `expected ${stable} > ${erratic}`);
+  });
+
+  it('values currently carried bag items on active BETA flight and feeds revenue into inbound budget', () => {
+    const now = Date.parse('2026-12-28T06:00:00.000Z');
+    const items = [
+      makeItem({
+        country_code: 'uni',
+        country_name: 'United Kingdom',
+        country_short_name: 'UK',
+        country_tier: 2,
+        item_id: 266,
+        item_name: 'Nessie Plushie',
+        category: 'plushie',
+        stock: 500,
+        cost: 100_000,
+        market_price: 150_000,
+      }),
+    ];
+    const catalog = [
+      {
+        country_code: 'uni' as const,
+        country_name: 'United Kingdom',
+        item_id: 206,
+        item_name: 'Xanax',
+        category: 'drug' as const,
+        shop_name: 'Black Market',
+        is_black_market: true,
+        shop_buy_price: 920_000,
+        static_sell_price: 920_000,
+        live_cost: 920_000,
+        live_stock: 10,
+        market_price: 865_000,
+        bazaar_average: 862_000,
+        lowest_price: 860_000,
+        city_buy_price: null,
+        city_buy_shop_name: null,
+        market_updated_at: null,
+        bazaar_updated_at: null,
+        catalog_updated_at: new Date(now).toISOString(),
+      },
+    ];
+    const plan = generateTravelPlan(
+      items,
+      {
+        ...DEFAULT_PLANNER_SETTINGS,
+        capacity: 10,
+        travelMethod: 'business',
+        autoShiftHours: 4,
+        cashOnHand: 0, // Zero wallet cash — funded entirely by selling 2 carried Xanax!
+        enabledCountries: ['uni'],
+      },
+      now,
+      {
+        foreignCatalog: catalog,
+        carriedBagItems: [{ itemId: 206, itemName: 'Xanax', qty: 2 }],
+        currentTravel: {
+          status: 'flying_to',
+          countryCode: 'uni',
+          countryName: 'United Kingdom',
+          timeLeftMinutes: 10,
+          arrivesAtIso: new Date(now + 10 * 60_000).toISOString(),
+        },
+      },
+    );
+    const t1 = plan.trips[0];
+    assert.equal(t1.isCurrentTrip, true);
+    assert.equal(t1.currentCarryRevenue, 1_840_000);
+    assert.equal(t1.currentCarryItems?.[0].sellableHere, true);
+    assert.equal(t1.items[0]?.qty, 10); // funded completely by selling carried Xanax!
+    assert.equal(t1.totalCashNeeded, 0);
   });
 });

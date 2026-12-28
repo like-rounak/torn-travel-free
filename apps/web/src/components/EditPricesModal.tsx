@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
-import { ChevronDown, ChevronUp, RotateCcw, Search, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, ArrowUpDown, ChevronDown, ChevronUp, RotateCcw, Search, X } from 'lucide-react';
 import {
   CATEGORY_LABELS,
   CATEGORY_ORDER,
@@ -65,27 +65,9 @@ const ALL_SOURCES: PriceSource[] = [
   'lowest_price',
 ];
 
-function ageOfSource(item: TravelMarketItem, src: ResolvedPriceSource): string {
-  const iso =
-    src === 'city_shop'
-      ? item.city_shop_updated_at
-      : src === 'flightclub'
-        ? item.flightclub_updated_at
-        : src === 'trader_price'
-          ? item.trader_updated_at
-          : src === 'bazaar_average'
-            ? item.bazaar_updated_at ?? item.price_updated_at
-            : src === 'market_price'
-              ? item.market_updated_at ?? item.price_updated_at
-              : src === 'manual'
-                ? null
-                : item.price_updated_at;
-  if (!iso) return src === 'manual' ? 'custom' : '—';
-  const mins = Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 60_000));
-  if (mins < 1) return 'now';
-  if (mins < 60) return `${mins}m`;
-  if (mins < 1440) return `${Math.floor(mins / 60)}h`;
-  return `${Math.floor(mins / 1440)}d`;
+function renderSortIcon(active: boolean, dir: 'asc' | 'desc') {
+  if (!active) return <ArrowUpDown className="inline h-3 w-3 opacity-40" />;
+  return dir === 'asc' ? <ArrowUp className="inline h-3 w-3 text-[#eceef2]" /> : <ArrowDown className="inline h-3 w-3 text-[#eceef2]" />;
 }
 
 export function EditPricesModal({
@@ -100,7 +82,17 @@ export function EditPricesModal({
   const [query, setQuery] = useState('');
   const [catFilter, setCatFilter] = useState<ItemCategory | 'all' | 'custom'>('all');
   const [showAbout, setShowAbout] = useState(false);
+  const [sortCol, setSortCol] = useState<'name' | 'buy' | 'sell' | 'profit'>('profit');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [draft, setDraft] = useState<Record<number, PriceOverride>>({ ...overrides });
+
+  const toggleSort = (col: 'name' | 'buy' | 'sell' | 'profit') => {
+    if (sortCol === col) setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
+    else {
+      setSortCol(col);
+      setSortDir(col === 'name' ? 'asc' : 'desc');
+    }
+  };
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -148,7 +140,7 @@ export function EditPricesModal({
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return uniqueItems.filter((item) => {
+    const list = uniqueItems.filter((item) => {
       if (catFilter === 'custom') {
         const ov = draft[item.item_id];
         if (!ov || (ov.cost === undefined && ov.sellPrice === undefined && ov.sellSource === undefined)) {
@@ -160,7 +152,28 @@ export function EditPricesModal({
       if (!q) return true;
       return item.item_name.toLowerCase().includes(q) || String(item.item_id).includes(q);
     });
-  }, [uniqueItems, query, catFilter, draft]);
+    const metrics = (it: TravelMarketItem) => {
+      const ov = draft[it.item_id];
+      const buy = ov?.cost ?? it.cost;
+      const sell =
+        ov?.sellPrice !== undefined
+          ? ov.sellPrice
+          : resolveEffectiveSellPrice(it, ov?.sellSource ?? priceSource, applyMarketTax).effectivePrice;
+      return { buy, sell, profit: sell - buy };
+    };
+    list.sort((a, b) => {
+      if (sortCol === 'name') {
+        return sortDir === 'asc'
+          ? a.item_name.localeCompare(b.item_name)
+          : b.item_name.localeCompare(a.item_name);
+      }
+      const ma = metrics(a);
+      const mb = metrics(b);
+      const diff = ma[sortCol] - mb[sortCol];
+      return sortDir === 'asc' ? diff : -diff;
+    });
+    return list;
+  }, [uniqueItems, query, catFilter, draft, priceSource, applyMarketTax, sortCol, sortDir]);
 
   const updateOverride = (itemId: number, patch: Partial<PriceOverride>) => {
     setDraft((prev) => {
@@ -339,23 +352,42 @@ export function EditPricesModal({
 
         {/* Table */}
         <div className="flex-1 overflow-y-auto rounded border border-[#20242c]">
-          <table className="w-full min-w-[780px] text-left text-[12px]">
+          <table className="w-full min-w-[700px] text-left text-[12px]">
             <thead className="sticky top-0 z-10 bg-[#16191f] text-[11px] text-[#7c8596]">
               <tr>
-                <th className="px-3 py-2 font-normal">Item</th>
+                <th className="px-3 py-2 font-normal">
+                  <button type="button" onClick={() => toggleSort('name')} className="inline-flex items-center gap-1 hover:text-[#eceef2]">
+                    <span>Item</span>
+                    {renderSortIcon(sortCol === 'name', sortDir)}
+                  </button>
+                </th>
                 <th className="px-2 py-2 font-normal">Source</th>
                 <th className="px-2 py-2 font-normal">Active</th>
-                <th className="px-2 py-2 text-right font-normal">Buy</th>
-                <th className="px-2 py-2 text-right font-normal">Sell</th>
-                <th className="px-2 py-2 text-right font-normal">Profit / unit</th>
-                <th className="px-2 py-2 text-right font-normal">Age</th>
+                <th className="px-2 py-2 text-right font-normal">
+                  <button type="button" onClick={() => toggleSort('buy')} className="inline-flex items-center gap-1 hover:text-[#eceef2]">
+                    <span>Buy</span>
+                    {renderSortIcon(sortCol === 'buy', sortDir)}
+                  </button>
+                </th>
+                <th className="px-2 py-2 text-right font-normal">
+                  <button type="button" onClick={() => toggleSort('sell')} className="inline-flex items-center gap-1 hover:text-[#eceef2]">
+                    <span>Sell</span>
+                    {renderSortIcon(sortCol === 'sell', sortDir)}
+                  </button>
+                </th>
+                <th className="px-2 py-2 text-right font-normal">
+                  <button type="button" onClick={() => toggleSort('profit')} className="inline-flex items-center gap-1 hover:text-[#eceef2]">
+                    <span>Profit / unit</span>
+                    {renderSortIcon(sortCol === 'profit', sortDir)}
+                  </button>
+                </th>
                 <th className="w-8 px-2 py-2 font-normal" />
               </tr>
             </thead>
             <tbody className="divide-y divide-[#1a1d24]">
               {filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="px-3 py-8 text-center text-[#7c8596]">
+                  <td colSpan={7} className="px-3 py-8 text-center text-[#7c8596]">
                     No items match this filter.
                   </td>
                 </tr>
@@ -457,6 +489,11 @@ export function EditPricesModal({
                               : 'border-[#20242c] bg-[#16191f] text-[#eceef2] placeholder:text-[#555d6e] focus:border-[#3d4452]'
                           }`}
                         />
+                        {item.bazaar_average && item.bazaar_average > 0 && (
+                          <div className="font-mono-num mt-0.5 text-[10px] text-[#38bdf8]/85" title="Bazaar average">
+                            ({formatMoney(item.bazaar_average)})
+                          </div>
+                        )}
                       </td>
                       <td
                         className={`font-mono-num px-2 py-2 text-right ${
@@ -469,9 +506,6 @@ export function EditPricesModal({
                             *
                           </span>
                         )}
-                      </td>
-                      <td className="font-mono-num px-2 py-2 text-right text-[#7c8596]">
-                        {ageOfSource(item, resolved.resolvedSource)}
                       </td>
                       <td className="px-2 py-2 text-center">
                         {hasOverride && (
@@ -510,7 +544,7 @@ export function EditPricesModal({
               <RotateCcw className="h-3.5 w-3.5" />
               Reset all ({overrideCount})
             </button>
-            <span className="text-[11px] text-[#677080]">Saved locally &amp; synced when connected.</span>
+            <span className="text-[11px] text-[#677080]">Saved locally in this browser.</span>
           </div>
           <div className="flex gap-2">
             <button type="button" onClick={onClose} className="px-3 py-1.5 text-[#9aa3b2] hover:text-[#eceef2]">
