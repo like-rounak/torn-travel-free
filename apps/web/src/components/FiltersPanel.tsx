@@ -6,6 +6,7 @@ import {
   CATEGORY_LABELS,
   CATEGORY_ORDER,
   COUNTRIES,
+  tornItemImageUrl,
   type CountryCode,
   type ItemCategory,
   type PlannerSettings,
@@ -117,18 +118,31 @@ export const FiltersPanel = memo(function FiltersPanel({
           <div className="space-y-2.5">
             {([1, 2, 3] as const).map((tier) => {
               const group = COUNTRIES.filter((c) => c.tier === tier);
-              const allOn = group.every((c) => enabledCountriesSet.has(c.code));
+              const onCount = group.filter((c) => enabledCountriesSet.has(c.code)).length;
+              const allOn = onCount === group.length;
+              const someOn = onCount > 0 && !allOn;
               const label = tier === 1 ? 'Short' : tier === 2 ? 'Mid' : 'Long';
               return (
-                <div key={tier} className="flex items-start gap-2.5">
+                <div key={tier} className="flex items-start gap-2">
                   <button
                     type="button"
                     onClick={() => toggleTier(tier)}
-                    className={`mt-1.5 w-11 shrink-0 text-left text-[12px] font-medium transition ${
-                      allOn ? 'text-[#9aa3b2] hover:text-[#eceef2]' : 'text-[#4c5463] hover:text-[#9aa3b2]'
+                    aria-pressed={allOn}
+                    title={`Toggle all ${label} destinations (${onCount}/${group.length} selected)`}
+                    className={`mt-0.5 flex w-[62px] shrink-0 items-center justify-between gap-1 rounded border px-2 py-1.5 text-[11px] font-medium transition ${
+                      allOn
+                        ? 'border-[#3b82f6]/50 bg-[#3b82f6]/12 text-[#93c5fd] hover:border-[#3b82f6]'
+                        : someOn
+                          ? 'border-[#2d323d] bg-[#16191f] text-[#eceef2] hover:border-[#3d4452]'
+                          : 'border-[#20242c] bg-[#0e1014] text-[#677080] hover:border-[#3d4452] hover:text-[#9aa3b2]'
                     }`}
                   >
-                    {label}
+                    <span>{label}</span>
+                    <span
+                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                        allOn ? 'bg-[#3b82f6]' : someOn ? 'bg-[#fbbf24]' : 'bg-[#384050]'
+                      }`}
+                    />
                   </button>
                   <div className="flex flex-wrap gap-1.5">
                     {group.map((c) => {
@@ -229,7 +243,19 @@ export const FiltersPanel = memo(function FiltersPanel({
                               type="checkbox"
                               checked={!disabledSet.has(entry.id)}
                               onChange={() => toggleSingleItem(entry.id)}
-                              className="accent-[#3b82f6]"
+                              className="shrink-0 accent-[#3b82f6]"
+                            />
+                            <img
+                              src={tornItemImageUrl(entry.id)}
+                              alt=""
+                              width={18}
+                              height={18}
+                              loading="lazy"
+                              decoding="async"
+                              className="h-[18px] w-[18px] shrink-0 object-contain"
+                              onError={(ev) => {
+                                (ev.currentTarget as HTMLImageElement).style.display = 'none';
+                              }}
                             />
                             <span className="truncate">{entry.name}</span>
                           </label>

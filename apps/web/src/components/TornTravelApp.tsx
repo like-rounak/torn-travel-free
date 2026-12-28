@@ -1,11 +1,11 @@
 'use client';
 
 import dynamic from 'next/dynamic';
+import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { KeyRound } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, KeyRound, X } from 'lucide-react';
 import {
   DEFAULT_PLANNER_SETTINGS,
-  computeTwoWayTradePlan,
   generateTravelPlan,
   type CurrentTravelState,
   type ForeignSellCatalogItem,
@@ -15,27 +15,23 @@ import {
   type UserTravelStatus,
 } from '@torn-travel/core';
 import {
+  loadPendingTripIntent,
+  maybeFlushTripOutcome,
+  savePendingTripIntent,
+  trackEvent,
+} from '@/lib/telemetry';
+import {
   TORN_KEY_STORAGE_KEY,
+  TornApiError,
   fetchTornUserSnapshotClient,
-  maskApiKey,
 } from '@/lib/torn-client';
 import { FiltersPanel } from './FiltersPanel';
 import { ItemsPanel } from './ItemsPanel';
 import { LiveAge, LiveClock, LiveUserStatus } from './LiveIndicators';
+import { PrivacyBanner } from './PrivacyBanner';
 import { SettingsPanel } from './SettingsPanel';
+import { SiteFooter } from './SiteFooter';
 import { TravelPlanView } from './TravelPlanView';
-
-const BetaTwoWayView = dynamic(
-  () => import('./BetaTwoWayView').then((m) => m.BetaTwoWayView),
-  {
-    ssr: false,
-    loading: () => (
-      <div className="rounded-lg border border-[#20242c] bg-[#111317] px-5 py-16 text-center text-[13px] text-[#7c8596]">
-        Loading live two-way routes…
-      </div>
-    ),
-  },
-);
 
 const ApiKeyModal = dynamic(
   () => import('./ApiKeyModal').then((m) => m.ApiKeyModal),
@@ -45,6 +41,7 @@ const ApiKeyModal = dynamic(
 const STORAGE_KEY = 'torntravel.settings.v2';
 const BETA_STORAGE_KEY = 'torntravel.beta.v1';
 const AUTO_POLL_MS = 60_000;
+const STALE_DATA_MS = 5 * 60_000;
 
 const IDLE_TRAVEL: CurrentTravelState = {
   status: 'in_torn',
@@ -74,14 +71,12 @@ export function TornTravelApp({
   const [betaEnabled, setBetaEnabled] = useState<boolean>(false);
   const [outboundBuySource, setOutboundBuySource] = useState<OutboundBuySource>('best_bulk');
   const [respectCityBuyCap, setRespectCityBuyCap] = useState<boolean>(true);
-  const [twoWaySort, setTwoWaySort] = useState<'profitPerHour' | 'totalProfit'>('profitPerHour');
   const [bctPrice, setBctPrice] = useState<number>(initialBctPrice);
   const [feedSource, setFeedSource] = useState<'supabase' | 'live-fallback'>(initialSource);
   const [fetchedAtIso, setFetchedAtIso] = useState<string>(initialFetchedAtIso);
   const [settings, setSettings] = useState<PlannerSettings>(DEFAULT_PLANNER_SETTINGS);
   const [manualTravel, setManualTravel] = useState<CurrentTravelState>(IDLE_TRAVEL);
   const [publicEtaMinutes, setPublicEtaMinutes] = useState<number>(30);
-  // Minute-granularity bucket (never ticks the whole tree every second!)
   const [minuteBucket, setMinuteBucket] = useState<number>(
     () => Math.floor(Date.parse(initialFetchedAtIso) / 60_000) * 60_000,
   );
@@ -90,12 +85,24 @@ export function TornTravelApp({
   const [user, setUser] = useState<UserTravelStatus | null>(null);
   const [showKeyModal, setShowKeyModal] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [pollPausedMsg, setPollPausedMsg] = useState<string | null>(null);
   const [connecting, setConnecting] = useState(false);
+  const [toast, setToast] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
   const lastFetchRef = useRef<number>(Date.parse(initialFetchedAtIso));
   const profileAutoAppliedRef = useRef<boolean>(false);
+  const prevTravelStatusRef = useRef<UserTravelStatus['currentTravel']['status'] | null>(null);
+  const pollBackoffUntilRef = useRef<number>(0);
+  const pollPausedRef = useRef<boolean>(false);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Align planning clock tick to minute boundaries instead of churning every second
+  const showToast = useCallback((kind: 'ok' | 'err', text: string) => {
+    setToast({ kind, text });
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToast(null), 2800);
+  }, []);
+
+  // Align planning clock tick to minute boundaries (never re-renders the whole tree every second)
   useEffect(() => {
     const sync = () => setMinuteBucket(Math.floor(Date.now() / 60_000) * 60_000);
     const delay = 60_000 - (Date.now() % 60_000) + 50;
@@ -111,6 +118,8 @@ export function TornTravelApp({
   }, []);
 
   const applyUserProfile = useCallback((u: UserTravelStatus) => {
+    maybeFlushTripOutcome(prevTravelStatusRef.current, u);
+    prevTravelStatusRef.current = u.currentTravel.status;
     setUser(u);
     if (profileAutoAppliedRef.current) return;
     profileAutoAppliedRef.current = true;
@@ -128,20 +137,35 @@ export function TornTravelApp({
 
   const refreshTornProfile = useCallback(
     async (key: string) => {
+      if (pollPausedRef.current || Date.now() < pollBackoffUntilRef.current) return false;
       try {
         const res = await fetchTornUserSnapshotClient(key);
+        setAuthError(null);
+        setPollPausedMsg(null);
         applyUserProfile(res.status);
         return true;
       } catch (err) {
-        setAuthError(err instanceof Error ? err.message : 'Could not reach Torn API');
+        if (err instanceof TornApiError) {
+          if (err.fatalKey) {
+            pollPausedRef.current = true;
+            setPollPausedMsg(`${err.message} — polling paused. Click API key to update.`);
+          } else if (err.rateLimited) {
+            pollBackoffUntilRef.current = Date.now() + 120_000;
+            showToast('err', 'Torn API rate limit reached — pausing 2m.');
+          }
+          setAuthError(err.message);
+        } else {
+          setAuthError(err instanceof Error ? err.message : 'Could not reach Torn API');
+        }
         return false;
       }
     },
-    [applyUserProfile],
+    [applyUserProfile, showToast],
   );
 
-  // Hydrate local-only settings, beta flag, and browser-stored Torn API key
+  // Hydrate local-only settings, beta flag, browser-stored key, and record 1 anonymous page_view
   useEffect(() => {
+    trackEvent('page_view');
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
       if (raw) {
@@ -168,6 +192,7 @@ export function TornTravelApp({
   const toggleBeta = useCallback(() => {
     setBetaEnabled((prev) => {
       const next = !prev;
+      trackEvent('beta_toggle', next ? 'on' : 'off');
       try {
         localStorage.setItem(BETA_STORAGE_KEY, next ? '1' : '0');
       } catch {
@@ -252,17 +277,22 @@ export function TornTravelApp({
         } catch {
           // ignore
         }
+        pollPausedRef.current = false;
+        pollBackoffUntilRef.current = 0;
+        setPollPausedMsg(null);
         profileAutoAppliedRef.current = false;
         setApiKey(rawKey);
         applyUserProfile(res.status);
         setShowKeyModal(false);
+        trackEvent('key_connected', res.accessLevel);
+        showToast('ok', `Connected (${res.accessType}).`);
       } catch (err) {
         setAuthError(err instanceof Error ? err.message : 'Could not verify API key');
       } finally {
         setConnecting(false);
       }
     },
-    [applyUserProfile],
+    [applyUserProfile, showToast],
   );
 
   const handleDisconnect = useCallback(() => {
@@ -271,15 +301,21 @@ export function TornTravelApp({
     } catch {
       // ignore
     }
+    pollPausedRef.current = false;
+    setPollPausedMsg(null);
     setApiKey(null);
     setUser(null);
     setAuthError(null);
+    prevTravelStatusRef.current = null;
     profileAutoAppliedRef.current = false;
     setShowKeyModal(false);
-  }, []);
+    trackEvent('key_removed');
+    showToast('ok', 'API key removed from this browser.');
+  }, [showToast]);
 
   const handleBlacklist = useCallback(
     (id: number) => {
+      trackEvent('item_blacklist');
       setSettings((prev) => {
         if (prev.blacklistedItemIds.includes(id)) return prev;
         const next = { ...prev, blacklistedItemIds: [...prev.blacklistedItemIds, id] };
@@ -300,8 +336,11 @@ export function TornTravelApp({
   );
 
   const handleSaveOverrides = useCallback(
-    (priceOverrides: PlannerSettings['priceOverrides']) => updateSettings({ priceOverrides }),
-    [updateSettings],
+    (priceOverrides: PlannerSettings['priceOverrides']) => {
+      updateSettings({ priceOverrides });
+      showToast('ok', 'Price preferences saved.');
+    },
+    [updateSettings, showToast],
   );
 
   const connected = Boolean(apiKey && user);
@@ -342,37 +381,54 @@ export function TornTravelApp({
         currentTravel: effectiveCurrentTravel,
         bctPrice,
         timing: connected ? (user?.timing ?? null) : null,
+        ...(betaEnabled
+          ? {
+              foreignCatalog,
+              outboundBuySource,
+              respectCityBuyCap,
+              carriedBagItems: connected ? user?.bagItems : undefined,
+            }
+          : {}),
       }),
-    [items, effectiveSettings, minuteBucket, effectiveCurrentTravel, bctPrice, connected, user?.timing],
-  );
-
-  const twoWayPlan = useMemo(
-    () =>
-      betaEnabled
-        ? computeTwoWayTradePlan(items, foreignCatalog, effectiveSettings, minuteBucket, {
-            outboundBuySource,
-            respectCityBuyCap,
-            sortBy: twoWaySort,
-            currentTravel: effectiveCurrentTravel,
-            bctPrice,
-            timing: connected ? (user?.timing ?? null) : null,
-          })
-        : null,
     [
-      betaEnabled,
       items,
-      foreignCatalog,
       effectiveSettings,
       minuteBucket,
-      outboundBuySource,
-      respectCityBuyCap,
-      twoWaySort,
       effectiveCurrentTravel,
       bctPrice,
       connected,
       user?.timing,
+      user?.bagItems,
+      betaEnabled,
+      foreignCatalog,
+      outboundBuySource,
+      respectCityBuyCap,
     ],
   );
+
+  // Record pending local trip intent when airborne (used strictly to diff outcome on return)
+  useEffect(() => {
+    if (!connected || !user || !Array.isArray(user.bagItemIds)) return;
+    if (user.currentTravel.status !== 'flying_to' || !user.currentTravel.countryCode) return;
+    const existing = loadPendingTripIntent();
+    if (existing && existing.countryCode === user.currentTravel.countryCode) return;
+
+    const cc = user.currentTravel.countryCode;
+    const primaryClassic = plan.trips.find((t) => t.countryCode === cc);
+    const suggestedItemId = primaryClassic?.items[0]?.itemId;
+    if (!suggestedItemId) return;
+
+    savePendingTripIntent({
+      countryCode: cc,
+      suggestedItemId,
+      predictedStock: primaryClassic?.predictedStockOnLanding ?? null,
+      dataAgeMin: primaryClassic?.dataAgeMinutes ?? null,
+      plannerMode: betaEnabled ? 'beta' : 'classic',
+      travelMethod: settings.travelMethod,
+      preTripItemIds: user.bagItemIds,
+      startedAtMs: Date.now(),
+    });
+  }, [connected, user, plan.trips, betaEnabled, settings.travelMethod]);
 
   const publicFlightNoTimer = Boolean(
     connected &&
@@ -387,16 +443,21 @@ export function TornTravelApp({
         ? `Flying to ${user.destination}`
         : 'In flight';
 
-  const keyHint = apiKey ? maskApiKey(apiKey) : null;
+  const staleAgeMin = Math.floor((minuteBucket - Date.parse(fetchedAtIso)) / 60_000);
+  const isFeedStale = staleAgeMin >= STALE_DATA_MS / 60_000;
+  const userInitial = user?.name?.trim()?.[0]?.toUpperCase() || 'T';
 
   return (
-    <div className="min-h-screen bg-[#0b0c0e]">
+    <div className="flex min-h-screen flex-col bg-[#0b0c0e]">
       <header className="sticky top-0 z-30 border-b border-[#20242c] bg-[#0b0c0e]/92 backdrop-blur">
         <div className="mx-auto flex h-[52px] max-w-[1440px] items-center justify-between gap-3 px-4 sm:px-6">
           <div className="flex items-center gap-2.5 sm:gap-3">
-            <span className="text-[15px] font-semibold tracking-tight text-[#eceef2]">
+            <Link
+              href="/"
+              className="text-[15px] font-semibold tracking-tight text-[#eceef2] transition hover:opacity-85"
+            >
               torn<span className="text-[#4c5463]">.</span>travel
-            </span>
+            </Link>
             <button
               type="button"
               role="switch"
@@ -432,15 +493,29 @@ export function TornTravelApp({
             <button
               type="button"
               onClick={() => setShowKeyModal(true)}
-              className="flex items-center gap-1.5 rounded border border-[#20242c] bg-[#111317] px-2.5 py-1.5 text-[#9aa3b2] transition hover:border-[#3d4452] hover:text-[#eceef2]"
+              aria-label={connected ? `Profile (${user?.name ?? 'connected'})` : 'Connect Torn API key'}
+              title={connected ? `${user?.name ?? 'Profile'} · click to edit API key` : 'Connect Torn API key'}
+              className={
+                connected
+                  ? 'relative flex h-8 w-8 items-center justify-center rounded-full border border-[#4ade80]/50 bg-[#142019] text-[13px] font-semibold text-[#4ade80] transition hover:border-[#4ade80]'
+                  : 'flex items-center gap-1.5 rounded border border-[#20242c] bg-[#111317] px-2.5 py-1.5 text-[#9aa3b2] transition hover:border-[#3d4452] hover:text-[#eceef2]'
+              }
             >
-              <KeyRound className="h-3.5 w-3.5" />
-              <span>{connected ? keyHint ?? 'Key set' : 'API key'}</span>
+              {connected ? (
+                <>
+                  <span>{userInitial}</span>
+                  <span className="absolute -right-0.5 -bottom-0.5 h-2.5 w-2.5 rounded-full border-2 border-[#0b0c0e] bg-[#4ade80]" />
+                </>
+              ) : (
+                <>
+                  <KeyRound className="h-3.5 w-3.5" />
+                  <span>API key</span>
+                </>
+              )}
             </button>
           </div>
         </div>
 
-        {/* Compact live user status bar on mobile */}
         {connected && user && (
           <div className="border-t border-[#1c2027] px-4 py-1.5 md:hidden">
             <LiveUserStatus user={user} publicEtaMinutes={publicEtaMinutes} compact />
@@ -448,84 +523,98 @@ export function TornTravelApp({
         )}
       </header>
 
-      <main className="mx-auto max-w-[1440px] space-y-4 px-3 py-4 sm:space-y-5 sm:px-6 sm:py-5">
-        {betaEnabled && twoWayPlan ? (
-          <>
-            <BetaTwoWayView
-              plan={twoWayPlan}
-              outboundBuySource={outboundBuySource}
-              respectCityBuyCap={respectCityBuyCap}
-              sortBy={twoWaySort}
-              onOutboundSourceChange={setOutboundBuySource}
-              onToggleCityCap={() => setRespectCityBuyCap((v) => !v)}
-              onSortChange={setTwoWaySort}
-            />
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-[360px_1fr]">
-              <SettingsPanel
-                settings={effectiveSettings}
-                onChange={updateSettings}
-                bctPrice={bctPrice}
-                connected={connected}
-                accessLevel={user?.accessLevel}
-                apiCashOnHand={user?.moneyOnHand}
-                timing={connected ? (user?.timing ?? null) : null}
-                publicFlightNoTimer={publicFlightNoTimer}
-                publicFlightLabel={publicFlightLabel}
-                publicEtaMinutes={publicEtaMinutes}
-                onPublicEtaChange={setPublicEtaMinutes}
-                manualTravel={manualTravel}
-                onManualTravelChange={setManualTravel}
-              />
-              <FiltersPanel items={items} settings={settings} onChange={updateSettings} />
-            </div>
-          </>
-        ) : (
-          <>
-            <TravelPlanView
-              plan={plan}
-              settings={effectiveSettings}
-              hasActiveFlight={Boolean(effectiveCurrentTravel && effectiveCurrentTravel.status !== 'in_torn')}
-              onToggleOption={updateSettings}
-              onBlacklist={handleBlacklist}
-            />
-
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-[335px_1fr_390px]">
-              <SettingsPanel
-                settings={effectiveSettings}
-                onChange={updateSettings}
-                bctPrice={bctPrice}
-                connected={connected}
-                accessLevel={user?.accessLevel}
-                apiCashOnHand={user?.moneyOnHand}
-                timing={connected ? (user?.timing ?? null) : null}
-                publicFlightNoTimer={publicFlightNoTimer}
-                publicFlightLabel={publicFlightLabel}
-                publicEtaMinutes={publicEtaMinutes}
-                onPublicEtaChange={setPublicEtaMinutes}
-                manualTravel={manualTravel}
-                onManualTravelChange={setManualTravel}
-              />
-              <FiltersPanel items={items} settings={settings} onChange={updateSettings} />
-              <ItemsPanel
-                items={items}
-                evaluated={plan.evaluatedItems}
-                priceSource={settings.priceSource}
-                applyMarketTax={settings.applyMarketTax}
-                priceOverrides={settings.priceOverrides}
-                onPriceSourceChange={handlePriceSourceChange}
-                onSaveOverrides={handleSaveOverrides}
-                onBlacklist={handleBlacklist}
-              />
-            </div>
-          </>
+      <main className="mx-auto w-full max-w-[1440px] flex-1 space-y-4 px-3 py-4 sm:space-y-5 sm:px-6 sm:py-5">
+        {(isFeedStale || pollPausedMsg) && (
+          <div className="flex flex-wrap items-center gap-2 rounded-lg border border-[#4a3a18] bg-[#1b160c] px-4 py-2.5 text-[12px] text-[#fbbf24]">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>
+              {pollPausedMsg ||
+                `Stock feed delayed (${staleAgeMin}m old) — double-check live stock in Torn before flying.`}
+            </span>
+          </div>
         )}
+
+        <TravelPlanView
+          plan={plan}
+          settings={effectiveSettings}
+          hasActiveFlight={Boolean(effectiveCurrentTravel && effectiveCurrentTravel.status !== 'in_torn')}
+          betaMode={betaEnabled}
+          outboundBuySource={outboundBuySource}
+          respectCityBuyCap={respectCityBuyCap}
+          onOutboundSourceChange={setOutboundBuySource}
+          onToggleCityCap={() => setRespectCityBuyCap((v) => !v)}
+          onToggleOption={updateSettings}
+          onBlacklist={handleBlacklist}
+        />
+
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-[335px_1fr_390px]">
+          <SettingsPanel
+            settings={effectiveSettings}
+            onChange={updateSettings}
+            bctPrice={bctPrice}
+            connected={connected}
+            accessLevel={user?.accessLevel}
+            apiCashOnHand={user?.moneyOnHand}
+            timing={connected ? (user?.timing ?? null) : null}
+            publicFlightNoTimer={publicFlightNoTimer}
+            publicFlightLabel={publicFlightLabel}
+            publicEtaMinutes={publicEtaMinutes}
+            onPublicEtaChange={setPublicEtaMinutes}
+            manualTravel={manualTravel}
+            onManualTravelChange={setManualTravel}
+          />
+          <FiltersPanel items={items} settings={settings} onChange={updateSettings} />
+          <ItemsPanel
+            items={items}
+            evaluated={plan.evaluatedItems}
+            priceSource={settings.priceSource}
+            applyMarketTax={settings.applyMarketTax}
+            priceOverrides={settings.priceOverrides}
+            onPriceSourceChange={handlePriceSourceChange}
+            onSaveOverrides={handleSaveOverrides}
+            onBlacklist={handleBlacklist}
+          />
+        </div>
       </main>
+
+      <SiteFooter />
+      <PrivacyBanner
+        onTelemetryChange={(enabled) =>
+          showToast('ok', enabled ? 'Anonymous telemetry enabled.' : 'Anonymous telemetry turned off.')
+        }
+      />
+
+      {toast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className={`fixed top-16 right-4 z-50 flex items-center gap-2 rounded-lg border px-3.5 py-2 text-[12px] shadow-xl ${
+            toast.kind === 'ok'
+              ? 'border-[#1f3328] bg-[#0f1a14] text-[#86efac]'
+              : 'border-[#4a2020] bg-[#1a0f0f] text-[#fca5a5]'
+          }`}
+        >
+          {toast.kind === 'ok' ? (
+            <CheckCircle2 className="h-3.5 w-3.5 text-[#4ade80]" />
+          ) : (
+            <AlertTriangle className="h-3.5 w-3.5 text-[#f87171]" />
+          )}
+          <span>{toast.text}</span>
+          <button
+            type="button"
+            onClick={() => setToast(null)}
+            aria-label="Dismiss notification"
+            className="ml-1 opacity-70 hover:opacity-100"
+          >
+            <X className="h-3 w-3" />
+          </button>
+        </div>
+      )}
 
       {showKeyModal && (
         <ApiKeyModal
           connected={connected}
           user={user}
-          keyHint={keyHint}
           activeTier={user?.accessLevel}
           connecting={connecting}
           authError={authError}

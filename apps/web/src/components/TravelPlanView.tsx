@@ -1,29 +1,78 @@
 'use client';
 
 import { memo, useState } from 'react';
-import { ArrowDownUp, Check, Copy, Download, ExternalLink, EyeOff, Flag, Pill } from 'lucide-react';
+import {
+  Activity,
+  ArrowDownUp,
+  Check,
+  Copy,
+  Download,
+  ExternalLink,
+  EyeOff,
+  Flag,
+  Flame,
+  Pill,
+  ShieldAlert,
+  Syringe,
+  Users,
+  Zap,
+} from 'lucide-react';
 import {
   tornItemImageUrl,
   type EvaluatedMarketItem,
+  type IndicatorKey,
+  type OutboundBuySource,
   type PlannedTrip,
   type PlannerSettings,
   type StockForecastPoint,
   type TravelPlanResult,
 } from '@torn-travel/core';
+
+const INDICATOR_META: Record<IndicatorKey, { Icon: React.ComponentType<{ className?: string }>; activeCls: string; mutedCls: string; lineCls: string }> = {
+  drug: { Icon: Pill, activeCls: 'text-[#4ade80]', mutedCls: 'text-[#4ade80]/55', lineCls: 'bg-[#4ade80]/40' },
+  medical: { Icon: Syringe, activeCls: 'text-[#93c5fd]', mutedCls: 'text-[#93c5fd]/55', lineCls: 'bg-[#93c5fd]/40' },
+  booster: { Icon: Flame, activeCls: 'text-[#f87171]', mutedCls: 'text-[#f87171]/55', lineCls: 'bg-[#f87171]/40' },
+  oc: { Icon: Users, activeCls: 'text-[#e2e8f0]', mutedCls: 'text-[#94a3b8]/55', lineCls: 'bg-[#cbd5e1]/35' },
+  rankedWar: { Icon: ShieldAlert, activeCls: 'text-[#f87171]', mutedCls: 'text-[#f87171]/55', lineCls: 'bg-[#f87171]/40' },
+  energyFull: { Icon: Zap, activeCls: 'text-[#4ade80]', mutedCls: 'text-[#4ade80]/55', lineCls: 'bg-[#4ade80]/30' },
+  nerveFull: { Icon: Activity, activeCls: 'text-[#fb923c]', mutedCls: 'text-[#fb923c]/55', lineCls: 'bg-[#fb923c]/30' },
+};
 import { formatClock, formatDurationShort, formatMoney } from '@/lib/format';
+import { trackEvent } from '@/lib/telemetry';
 import {
   CATEGORY_DOT,
   CATEGORY_TEXT,
+  SHORT_BUY_SRC,
   SRC_BADGE,
   cashGradeClass,
   stockColor,
 } from '@/lib/ui-tokens';
 import { CountryFlag } from './CountryFlag';
 
+function tornBuyUrl(itemId: number, itemName: string, buySource: OutboundBuySource): string {
+  if (buySource === 'city_buy') {
+    return 'https://www.torn.com/shops.php';
+  }
+  return `https://www.torn.com/page.php?sid=ItemMarket#/market/view=search&itemID=${itemId}&itemName=${encodeURIComponent(itemName)}`;
+}
+
+const BUY_SOURCE_LABELS: Array<[OutboundBuySource, string]> = [
+  ['best_bulk', 'Best bulk'],
+  ['bazaar_average', 'Bazaar avg'],
+  ['market_price', 'Market'],
+  ['lowest_price', 'Lowest'],
+  ['city_buy', 'City shop'],
+];
+
 interface TravelPlanViewProps {
   plan: TravelPlanResult;
   settings: PlannerSettings;
   hasActiveFlight: boolean;
+  betaMode?: boolean;
+  outboundBuySource?: OutboundBuySource;
+  respectCityBuyCap?: boolean;
+  onOutboundSourceChange?: (src: OutboundBuySource) => void;
+  onToggleCityCap?: () => void;
   onToggleOption: (patch: Partial<Pick<PlannerSettings, 'showStockPrediction' | 'showAlternativeItem'>>) => void;
   onBlacklist: (itemId: number) => void;
 }
@@ -153,23 +202,40 @@ function PredictionTimeline({
           <div className="absolute bottom-[13px] left-0 h-2 w-2 rounded-full border border-[#4ade80] bg-[#0c0e11]" />
           <div className="absolute right-0 bottom-[13px] h-2 w-2 rounded-full border border-[#f87171] bg-[#0c0e11]" />
 
-          {/* Deadlines */}
-          {plan.deadlines.map((d) => (
-            <div
-              key={d.key}
-              style={{ left: pctOf(d.offsetMin) }}
-              title={`${d.label} at ${formatClock(d.effectiveAtIso, settings.timeDisplay, settings.clockFormat)}`}
-              className="absolute top-0 bottom-0 -translate-x-1/2"
-            >
-              <div className="flex flex-col items-center">
-                <span className="font-mono-num text-[10px] text-[#4ade80]">
-                  {formatClock(d.effectiveAtIso, settings.timeDisplay, settings.clockFormat)}
-                </span>
-                <Pill className="mt-0.5 h-3 w-3 text-[#4ade80]" />
+          {/* Player Cooldown / Bar / OC / War Indicators (always visible when available; dimmed if info-only) */}
+          {(plan.indicators ?? plan.deadlines.map((d) => ({ ...d, isEnforced: true }))).map((ind) => {
+            const meta = INDICATOR_META[ind.key];
+            const Icon = meta.Icon;
+            const timeText = formatClock(ind.effectiveAtIso, settings.timeDisplay, settings.clockFormat);
+            return (
+              <div
+                key={`${ind.key}-${ind.offsetMin}`}
+                style={{ left: pctOf(ind.offsetMin) }}
+                title={`${ind.label} at ${timeText}${ind.isEnforced ? ' (enforced limit)' : ' (info only — not limiting trips)'}`}
+                className="absolute top-0 bottom-0 -translate-x-1/2"
+              >
+                <div className="flex flex-col items-center">
+                  <span
+                    className={`font-mono-num text-[10px] ${
+                      ind.isEnforced ? meta.activeCls : 'text-[#677080]'
+                    }`}
+                  >
+                    {timeText}
+                  </span>
+                  <Icon
+                    className={`mt-0.5 h-3 w-3 ${
+                      ind.isEnforced ? meta.activeCls : meta.mutedCls
+                    }`}
+                  />
+                </div>
+                <div
+                  className={`mx-auto mt-0.5 h-6 w-px ${
+                    ind.isEnforced ? meta.lineCls : 'border-l border-dashed border-[#4c5463]/60'
+                  }`}
+                />
               </div>
-              <div className="mx-auto mt-0.5 h-6 w-px bg-[#4ade80]/40" />
-            </div>
-          ))}
+            );
+          })}
 
           {/* Trip Nodes */}
           {tripSlices.map(({ trip, land, dep, ret }) => (
@@ -331,6 +397,11 @@ export const TravelPlanView = memo(function TravelPlanView({
   plan,
   settings,
   hasActiveFlight,
+  betaMode = false,
+  outboundBuySource = 'best_bulk',
+  respectCityBuyCap = true,
+  onOutboundSourceChange,
+  onToggleCityCap,
   onToggleOption,
   onBlacklist,
 }: TravelPlanViewProps) {
@@ -338,10 +409,16 @@ export const TravelPlanView = memo(function TravelPlanView({
 
   const copyPlan = async () => {
     const lines = [
-      `torn.travel — ${formatDurationShort(plan.totalWindowMinutes)} (${settings.bagMode === 'mixed' ? 'mixed bag' : 'single item'})`,
-      `Net profit: ${formatMoney(plan.summary.totalProfit)} (${formatMoney(plan.summary.profitPerHour)}/hr) · Trips: ${plan.summary.totalTrips} · Total cash: ${formatMoney(plan.summary.totalCashTurnover)}`,
+      `torn.travel${betaMode ? ' [BETA 2-way]' : ''} — ${formatDurationShort(plan.totalWindowMinutes)} (${settings.bagMode === 'mixed' ? 'mixed current / single future' : 'single item'})`,
+      `Net profit: ${formatMoney(plan.summary.totalProfit)} (${formatMoney(plan.summary.profitPerHour)}/hr)${betaMode ? ` [Out ${formatMoney(plan.summary.totalOutboundProfit ?? 0)} · Back ${formatMoney(plan.summary.totalInboundProfit ?? 0)}]` : ''} · Trips: ${plan.summary.totalTrips} · Total cash: ${formatMoney(plan.summary.totalCashTurnover)}`,
       '',
       ...plan.trips.map((t) => {
+        const outText =
+          betaMode && t.outboundItems && t.outboundItems.length > 0
+            ? `OUT: ${t.outboundItems.map((i) => `${i.qty}× ${i.itemName}`).join(' + ')} → `
+            : betaMode
+              ? `OUT: ${t.noOutboundReason ?? 'Fly empty'} → `
+              : '';
         const itemsText =
           t.items.length > 0
             ? t.items.map((i) => `${i.qty}× ${i.itemName}`).join(' + ')
@@ -349,10 +426,11 @@ export const TravelPlanView = memo(function TravelPlanView({
               ? 'Returning to Torn'
               : 'Empty';
         const tag = t.isCurrentTrip ? '[NOW] ' : t.isRehab ? '[REHAB] ' : '';
-        return `${t.tripNumber}. ${tag}${t.countryName} — ${itemsText} | ${formatClock(t.departAt, settings.timeDisplay, settings.clockFormat)} → ${formatClock(t.returnAt ?? t.landAbroadAt, settings.timeDisplay, settings.clockFormat)} | carry ${formatMoney(t.totalCashNeeded)} | ${formatMoney(t.profit)}`;
+        return `${t.tripNumber}. ${tag}${t.countryName} — ${outText}${itemsText} | ${formatClock(t.departAt, settings.timeDisplay, settings.clockFormat)} → ${formatClock(t.returnAt ?? t.landAbroadAt, settings.timeDisplay, settings.clockFormat)} | carry ${formatMoney(t.totalCashNeeded)} | ${formatMoney(t.profit)}`;
       }),
     ];
     await navigator.clipboard.writeText(lines.join('\n'));
+    trackEvent('plan_copy', betaMode ? 'beta' : settings.bagMode);
     setCopied(true);
     setTimeout(() => setCopied(false), 1600);
   };
@@ -362,6 +440,7 @@ export const TravelPlanView = memo(function TravelPlanView({
       'Trip',
       'Phase',
       'Country',
+      ...(betaMode ? ['OutboundItems', 'OutboundProfit'] : []),
       'Items',
       'TotalQty',
       'Depart',
@@ -377,6 +456,12 @@ export const TravelPlanView = memo(function TravelPlanView({
       t.tripNumber,
       t.currentPhase ?? (t.isRehab ? 'rehab' : t.isOneWayEnd ? 'final_one_way' : 'round_trip'),
       t.countryName,
+      ...(betaMode
+        ? [
+            `"${(t.outboundItems ?? []).map((i) => `${i.qty}x ${i.itemName}`).join(' + ').replace(/"/g, '""')}"`,
+            t.outboundProfit ?? 0,
+          ]
+        : []),
       `"${t.items.map((i) => `${i.qty}x ${i.itemName}`).join(' + ').replace(/"/g, '""')}"`,
       t.totalQty,
       t.departAt,
@@ -396,6 +481,7 @@ export const TravelPlanView = memo(function TravelPlanView({
     a.download = `torn-travel-plan-${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
     URL.revokeObjectURL(url);
+    trackEvent('plan_csv', betaMode ? 'beta' : settings.bagMode);
   };
 
   return (
@@ -403,22 +489,51 @@ export const TravelPlanView = memo(function TravelPlanView({
       {/* Section Header */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#20242c] px-5 py-3.5">
         <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-          <h1 className="text-[16px] font-semibold tracking-tight text-[#eceef2]">
-            Optimal Travel Plan
-          </h1>
+          <div className="flex items-center gap-2">
+            <h1 className="text-[16px] font-semibold tracking-tight text-[#eceef2]">
+              Optimal Travel Plan
+            </h1>
+            {betaMode && (
+              <span className="rounded bg-[#fbbf24]/15 px-1.5 py-0.5 text-[10px] font-semibold text-[#fbbf24]">
+                BETA · 2-way
+              </span>
+            )}
+          </div>
           <span className="font-mono-num text-[12px] text-[#7c8596]" suppressHydrationWarning>
             {formatClock(plan.windowStartIso, settings.timeDisplay, settings.clockFormat)} –{' '}
             {formatClock(plan.effectiveEndIso, settings.timeDisplay, settings.clockFormat)} ·{' '}
             {formatDurationShort(plan.totalWindowMinutes)} {settings.timeDisplay === 'tct' ? 'TCT' : 'local'}
           </span>
-          <span className="text-[12px] text-[#7c8596]">
-            {settings.bagMode === 'mixed' ? 'Mixed (current) · single (future)' : 'Single item'}
-            {settings.respectAbroadStock ? ' · stock-aware · ±3% buffer' : ' · unbounded'}
-            {hasActiveFlight ? ' · active flight locked' : ''}
-          </span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-4 text-[12px]">
+        <div className="flex flex-wrap items-center gap-3 text-[12px] sm:gap-4">
+          {betaMode && onOutboundSourceChange && (
+            <>
+              <label className="flex items-center gap-1.5 text-[#7c8596]">
+                <span>Buy</span>
+                <select
+                  value={outboundBuySource}
+                  onChange={(e) => onOutboundSourceChange(e.target.value as OutboundBuySource)}
+                  className="rounded border border-[#282d38] bg-[#16191f] px-2 py-1 text-[12px] text-[#eceef2] focus:border-[#3d4452] focus:outline-none"
+                >
+                  {BUY_SOURCE_LABELS.map(([val, label]) => (
+                    <option key={val} value={val}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="flex cursor-pointer items-center gap-1.5 text-[#9aa3b2] hover:text-[#eceef2]">
+                <input
+                  type="checkbox"
+                  checked={respectCityBuyCap}
+                  onChange={onToggleCityCap}
+                  className="h-3.5 w-3.5 accent-[#3b82f6]"
+                />
+                <span>City 100/d</span>
+              </label>
+            </>
+          )}
           <label className="flex cursor-pointer items-center gap-2 text-[#9aa3b2] hover:text-[#eceef2]">
             <span>Predictions</span>
             <button
@@ -481,6 +596,11 @@ export const TravelPlanView = memo(function TravelPlanView({
           <div className="font-mono-num mt-0.5 text-[16px] font-semibold text-[#4ade80] sm:text-xl">
             {formatMoney(plan.summary.totalProfit)}
           </div>
+          {betaMode && (plan.summary.totalOutboundProfit ?? 0) > 0 && (
+            <div className="font-mono-num mt-0.5 text-[10px] text-[#7c8596] sm:text-[11px]">
+              Out +{formatMoney(plan.summary.totalOutboundProfit)} · Back +{formatMoney(plan.summary.totalInboundProfit ?? 0)}
+            </div>
+          )}
         </div>
         <div className="px-3 py-3 sm:px-5 sm:py-3.5">
           <div className="text-[11px] text-[#7c8596] sm:text-[12px]">Rate / hr</div>
@@ -553,10 +673,76 @@ export const TravelPlanView = memo(function TravelPlanView({
                     {trip.totalCashNeeded > 0 ? formatMoney(trip.totalCashNeeded) : '—'}
                   </span>
                 </div>
+                {betaMode && (
+                  <div className="mb-1 flex flex-col gap-0.5 pl-4 text-[12px]">
+                    {trip.currentCarryItems && trip.currentCarryItems.length > 0 ? (
+                      <>
+                        {trip.currentCarryItems.map((ci) => (
+                          <div key={`carry-${ci.itemId}`} className="flex flex-wrap items-center gap-1.5">
+                            <span className="rounded bg-[#3b82f6]/15 px-1 py-0.5 text-[9px] font-medium text-[#93c5fd]">
+                              Carrying
+                            </span>
+                            <span className="font-mono-num text-[#9aa3b2]">{ci.qty}×</span>
+                            <span className="text-[#eceef2]">{ci.itemName}</span>
+                            <span className="font-mono-num text-[10px] text-[#4ade80]">
+                              {ci.sellableHere ? formatMoney(ci.revenue) : 'not sold here'}
+                            </span>
+                          </div>
+                        ))}
+                        {(trip.currentCarryRevenue ?? 0) > 0 && (
+                          <div className="font-mono-num text-[11px] text-[#4ade80]">
+                            If sold: +{formatMoney(trip.currentCarryRevenue)} cash
+                          </div>
+                        )}
+                      </>
+                    ) : !trip.outboundItems || trip.outboundItems.length === 0 ? (
+                      <div className="text-[11px] text-[#677080]">
+                        Out: {trip.isCurrentTrip ? (trip.noOutboundReason ?? 'Already traveling') : 'Fly empty'}
+                      </div>
+                    ) : (
+                      <div className="flex flex-col gap-1.5">
+                        {trip.outboundItems.map((oi) => (
+                          <div key={`out-${oi.itemId}`} className="flex flex-col">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="text-[10px] font-medium uppercase text-[#fbbf24]">Out</span>
+                              <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${CATEGORY_DOT[oi.category]}`} />
+                              <span className="font-mono-num text-[#9aa3b2]">{oi.qty}×</span>
+                              <a
+                                href={tornBuyUrl(oi.itemId, oi.itemName, oi.buySource)}
+                                target="_blank"
+                                rel="noreferrer noopener"
+                                className="inline-flex items-center gap-1 text-[#eceef2] underline-offset-2 transition hover:text-[#93c5fd] hover:underline"
+                              >
+                                <span>{oi.itemName}</span>
+                                <ExternalLink className="h-2.5 w-2.5 shrink-0 text-[#677080]" />
+                              </a>
+                              <span className={`text-[10px] font-medium ${SHORT_BUY_SRC[oi.buySource].cls}`}>
+                                {SHORT_BUY_SRC[oi.buySource].label}
+                              </span>
+                              <span className="rounded bg-[#1a1d24] px-1 py-0.5 text-[9px] text-[#7c8596]">
+                                {oi.priceIsLive ? 'live BM' : '75%'}
+                              </span>
+                            </div>
+                            <div className="font-mono-num pl-7 text-[10px] text-[#7c8596]">
+                              {formatMoney(oi.buyPrice)}
+                              <span className="mx-1 text-[#4c5463]">→</span>
+                              {formatMoney(oi.sellPrice)}{' '}
+                              <span className={oi.profit >= 0 ? 'text-[#4ade80]' : 'text-[#f87171]'}>
+                                ({oi.profit >= 0 ? '+' : ''}
+                                {formatMoney(oi.profit)})
+                              </span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
                 {trip.items.length > 0 && (
                   <div className="flex flex-col gap-0.5 pl-4 text-[12px]">
                     {trip.items.map((bi) => (
                       <div key={bi.itemId} className="flex items-center gap-1.5">
+                        {betaMode && <span className="text-[10px] font-medium uppercase text-[#4ade80]">In</span>}
                         <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${CATEGORY_DOT[bi.category]}`} />
                         <span className="font-mono-num text-[#9aa3b2]">{bi.qty}×</span>
                         <span className={CATEGORY_TEXT[bi.category]}>{bi.itemName}</span>
@@ -576,6 +762,7 @@ export const TravelPlanView = memo(function TravelPlanView({
                       href="https://www.torn.com/page.php?sid=travel"
                       target="_blank"
                       rel="noreferrer"
+                      onClick={() => trackEvent('travel_link_click', 'mobile')}
                       className="inline-flex items-center gap-1 text-[11px] text-[#93c5fd] hover:underline"
                     >
                       <span>Open Torn travel</span>
@@ -588,17 +775,22 @@ export const TravelPlanView = memo(function TravelPlanView({
           </div>
 
           <div className="hidden overflow-x-auto md:block">
-          <table className="w-full min-w-[700px] text-left text-[13px]">
-            <thead className="border-b border-[#1c2027] text-[12px] text-[#7c8596]">
-              <tr>
-                <th className="w-12 px-5 py-2.5 font-normal whitespace-nowrap">#</th>
-                <th className="px-3 py-2.5 font-normal whitespace-nowrap">Destination</th>
-                <th className="px-3 py-2.5 font-normal whitespace-nowrap">Schedule</th>
-                <th className="px-3 py-2.5 font-normal whitespace-nowrap">Load</th>
-                <th className="px-3 py-2.5 text-right font-normal whitespace-nowrap">Carry cash</th>
-                <th className="px-5 py-2.5 text-right font-normal whitespace-nowrap">Profit</th>
-              </tr>
-            </thead>
+            <table className={`w-full ${betaMode ? 'min-w-[860px]' : 'min-w-[700px]'} text-left text-[13px]`}>
+              <thead className="border-b border-[#1c2027] text-[12px] text-[#7c8596]">
+                <tr>
+                  <th className="w-12 px-5 py-2.5 font-normal whitespace-nowrap">#</th>
+                  <th className="px-3 py-2.5 font-normal whitespace-nowrap">Destination</th>
+                  <th className="px-3 py-2.5 font-normal whitespace-nowrap">Schedule</th>
+                  {betaMode && (
+                    <th className="px-3 py-2.5 font-normal whitespace-nowrap">Pack outbound (sell)</th>
+                  )}
+                  <th className="px-3 py-2.5 font-normal whitespace-nowrap">
+                    {betaMode ? 'Bring back (predicted)' : 'Load'}
+                  </th>
+                  <th className="px-3 py-2.5 text-right font-normal whitespace-nowrap">Carry cash</th>
+                  <th className="px-5 py-2.5 text-right font-normal whitespace-nowrap">Profit</th>
+                </tr>
+              </thead>
             <tbody className="divide-y divide-[#1a1d24]">
               {plan.trips.map((trip) => (
                 <tr
@@ -638,6 +830,7 @@ export const TravelPlanView = memo(function TravelPlanView({
                           href="https://www.torn.com/page.php?sid=travel"
                           target="_blank"
                           rel="noreferrer"
+                          onClick={() => trackEvent('travel_link_click', 'classic')}
                           title="Open Torn travel agency"
                           className="inline-flex items-center gap-0.5 text-[11px] text-[#93c5fd] hover:underline"
                         >
@@ -669,6 +862,74 @@ export const TravelPlanView = memo(function TravelPlanView({
                         : ''}
                     </div>
                   </td>
+                  {betaMode && (
+                    <td className="px-3 py-3 align-top">
+                      {trip.currentCarryItems && trip.currentCarryItems.length > 0 ? (
+                        <div className="flex flex-col gap-0.5">
+                          {trip.currentCarryItems.map((ci) => (
+                            <div
+                              key={ci.itemId}
+                              title={`${ci.shopName}${ci.sellableHere ? ` · ${formatMoney(ci.sellPrice)}/unit (${ci.priceIsLive ? 'live Black Market' : '75% shop'})` : ''}`}
+                              className="inline-flex items-center gap-1.5 whitespace-nowrap"
+                            >
+                              <span className="rounded bg-[#3b82f6]/15 px-1 py-0.5 text-[9px] font-medium text-[#93c5fd]">
+                                Carrying
+                              </span>
+                              <span className="font-mono-num text-[#9aa3b2]">{ci.qty}×</span>
+                              <span className="text-[#eceef2]">{ci.itemName}</span>
+                              <span className={`font-mono-num text-[11px] ${ci.sellableHere ? 'text-[#4ade80]' : 'text-[#677080]'}`}>
+                                {ci.sellableHere ? formatMoney(ci.revenue) : 'not sold here'}
+                              </span>
+                            </div>
+                          ))}
+                          {(trip.currentCarryRevenue ?? 0) > 0 && (
+                            <div className="font-mono-num text-[11px] text-[#4ade80]">
+                              If sold: +{formatMoney(trip.currentCarryRevenue)} cash
+                            </div>
+                          )}
+                        </div>
+                      ) : !trip.outboundItems || trip.outboundItems.length === 0 ? (
+                        <span className="text-[12px] text-[#555d6e]">
+                          {trip.isCurrentTrip ? (trip.noOutboundReason ?? 'Already traveling') : 'Fly empty'}
+                        </span>
+                      ) : (
+                        <div className="flex flex-col gap-1.5">
+                          {trip.outboundItems.map((oi) => (
+                            <div key={oi.itemId} className="flex flex-col whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1.5">
+                                <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${CATEGORY_DOT[oi.category]}`} />
+                                <span className="font-mono-num text-[#9aa3b2]">{oi.qty}×</span>
+                                <a
+                                  href={tornBuyUrl(oi.itemId, oi.itemName, oi.buySource)}
+                                  target="_blank"
+                                  rel="noreferrer noopener"
+                                  className="inline-flex items-center gap-1 text-[#eceef2] underline-offset-2 transition hover:text-[#93c5fd] hover:underline"
+                                >
+                                  <span>{oi.itemName}</span>
+                                  <ExternalLink className="h-2.5 w-2.5 shrink-0 text-[#677080]" />
+                                </a>
+                                <span className={`text-[10px] font-medium ${SHORT_BUY_SRC[oi.buySource].cls}`}>
+                                  {SHORT_BUY_SRC[oi.buySource].label}
+                                </span>
+                                <span className="rounded bg-[#1a1d24] px-1 py-0.5 text-[9px] text-[#7c8596]">
+                                  {oi.priceIsLive ? 'live BM' : '75%'}
+                                </span>
+                              </div>
+                              <div className="font-mono-num pl-3 text-[11px] text-[#7c8596]">
+                                {formatMoney(oi.buyPrice)}
+                                <span className="mx-1 text-[#4c5463]">→</span>
+                                {formatMoney(oi.sellPrice)}{' '}
+                                <span className={oi.profit >= 0 ? 'text-[#4ade80]' : 'text-[#f87171]'}>
+                                  ({oi.profit >= 0 ? '+' : ''}
+                                  {formatMoney(oi.profit)})
+                                </span>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </td>
+                  )}
                   <td className="px-3 py-3 align-top">
                     {trip.items.length === 0 ? (
                       <span className="text-[#7c8596]">—</span>
@@ -719,6 +980,9 @@ export const TravelPlanView = memo(function TravelPlanView({
                     {trip.profit > 0 && (
                       <div className="text-[11px] text-[#7c8596]">
                         {formatMoney(trip.profitPerHour)}/hr
+                        {betaMode && (trip.outboundProfit ?? 0) > 0
+                          ? ` · out +${formatMoney(trip.outboundProfit)}`
+                          : ''}
                       </div>
                     )}
                   </td>

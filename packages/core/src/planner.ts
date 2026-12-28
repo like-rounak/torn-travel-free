@@ -1,7 +1,9 @@
-import { COUNTRY_MAP, DEFAULT_BCT_PRICE, FLIGHT_TIME_VARIANCE } from './constants.js';
+import { COUNTRY_MAP, DEFAULT_BCT_PRICE, FLIGHT_TIME_VARIANCE, MAX_CITY_SHOP_BUY_PER_DAY } from './constants.js';
 import { getOneWayFlightMinutes } from './travel.js';
+import { buildOutboundByCountry, solveCountryOutbound, type SolvedOutboundLeg } from './two-way.js';
 import type {
   AlternativeBagItem,
+  CarriedItemSaleValue,
   CompanySpecial,
   CountryCode,
   CurrentTravelState,
@@ -17,6 +19,7 @@ import type {
   ResolvedPriceSource,
   ReturnBeforeKey,
   StockForecastPoint,
+  TimelineIndicator,
   TravelMarketItem,
   TravelPlanResult,
 } from './types.js';
@@ -117,6 +120,32 @@ function bonusCategoryOf(special: CompanySpecial): ItemCategory | null {
   return null;
 }
 
+const QUARTER_HOUR_MS = 15 * 60_000;
+
+/** Snaps a timestamp to the nearest Torn quarter-hour UTC restock tick (:00/:15/:30/:45). */
+export function snapToQuarterHourUtc(ms: number): number {
+  return Math.round(ms / QUARTER_HOUR_MS) * QUARTER_HOUR_MS;
+}
+
+/**
+ * Calibrated confidence (0..1) combining sample count AND interval stability (CV = stddev / mean),
+ * avoiding 1.00 confidence on erratic items with huge stddev.
+ */
+export function computeAdjustedConfidence(
+  cycleSamples: number,
+  avgIntervalMin: number | null | undefined,
+  stddevMin: number | null | undefined,
+): number {
+  if (!cycleSamples || cycleSamples <= 0) return 0;
+  const sampleFactor = Math.min(1, cycleSamples / 10);
+  if (!avgIntervalMin || avgIntervalMin <= 0 || stddevMin === null || stddevMin === undefined) {
+    return Math.round(sampleFactor * 0.5 * 100) / 100;
+  }
+  const cv = Math.max(0, stddevMin) / avgIntervalMin;
+  const stability = Math.max(0.25, Math.min(1, 1 - cv * 0.65));
+  return Math.round(sampleFactor * stability * 100) / 100;
+}
+
 function getSawtoothParams(item: TravelMarketItem, nowMs: number) {
   const intervalMin =
     item.avg_restock_interval_min && item.avg_restock_interval_min >= 10
@@ -133,7 +162,7 @@ function getSawtoothParams(item: TravelMarketItem, nowMs: number) {
       : 0;
   const drainPerMin = rawDrain > 0 ? rawDrain : durDrain;
 
-  // Determine the next restock strictly >= nowMs (advance periodic cycle if stale)
+  // Determine the next restock strictly >= nowMs (advance periodic cycle if stale & snap to 15m tick)
   const explicitIso = item.predicted_next_restock_at ?? item.next_restock_at;
   let nextRestockMs = explicitIso ? Date.parse(explicitIso) : NaN;
   const lastRestockMs = item.last_restock_at ? Date.parse(item.last_restock_at) : NaN;
@@ -141,12 +170,12 @@ function getSawtoothParams(item: TravelMarketItem, nowMs: number) {
   if (intervalMin !== null) {
     const intervalMs = intervalMin * 60_000;
     if (!Number.isFinite(nextRestockMs) || nextRestockMs <= nowMs) {
-      if (Number.isFinite(lastRestockMs) && lastRestockMs > 0) {
-        const steps = Math.max(1, Math.ceil((nowMs - lastRestockMs) / intervalMs));
-        nextRestockMs = lastRestockMs + steps * intervalMs;
-      } else if (Number.isFinite(nextRestockMs) && nextRestockMs > 0) {
-        const steps = Math.max(1, Math.ceil((nowMs - nextRestockMs) / intervalMs));
-        nextRestockMs = nextRestockMs + steps * intervalMs;
+      const anchor = Number.isFinite(lastRestockMs) && lastRestockMs > 0 ? lastRestockMs : nextRestockMs;
+      if (Number.isFinite(anchor) && anchor > 0) {
+        const steps = Math.max(1, Math.ceil((nowMs - anchor) / intervalMs));
+        let candidate = snapToQuarterHourUtc(anchor + steps * intervalMs);
+        while (candidate <= nowMs) candidate += QUARTER_HOUR_MS;
+        nextRestockMs = candidate;
       } else {
         nextRestockMs = NaN;
       }
@@ -357,6 +386,78 @@ export function computeDeadlines(
   }
   markers.sort((a, b) => a.offsetMin - b.offsetMin);
   return markers;
+}
+
+/**
+ * Emits ALL upcoming player cooldown/bar/war/OC icons within the window for transparency.
+ * Unchecked rules are flagged `isEnforced: false` and do NOT restrict the travel plan.
+ */
+export function computeTimelineIndicators(
+  settings: PlannerSettings,
+  timing: PlayerTimingState | null | undefined,
+  startMs: number,
+  endMs: number,
+): TimelineIndicator[] {
+  if (!timing) return [];
+  const list: TimelineIndicator[] = [];
+  const push = (
+    key: TimelineIndicator['key'],
+    label: string,
+    rawMs: number | null,
+    isEnforced: boolean,
+    leewayMin = 0,
+  ) => {
+    if (!rawMs || !Number.isFinite(rawMs)) return;
+    const effectiveMs = rawMs + leewayMin * 60_000;
+    if (effectiveMs <= startMs || effectiveMs > endMs) return;
+    list.push({
+      key,
+      label,
+      atIso: new Date(rawMs).toISOString(),
+      effectiveAtIso: new Date(effectiveMs).toISOString(),
+      offsetMin: Math.max(1, Math.floor((effectiveMs - startMs) / 60_000)),
+      isEnforced,
+    });
+  };
+
+  const cdEntries: Array<[ReturnBeforeKey, number | null]> = [
+    ['drug', timing.drugCooldownSec && timing.drugCooldownSec > 0 ? startMs + timing.drugCooldownSec * 1000 : null],
+    ['medical', timing.medicalCooldownSec && timing.medicalCooldownSec > 0 ? startMs + timing.medicalCooldownSec * 1000 : null],
+    ['booster', timing.boosterCooldownSec && timing.boosterCooldownSec > 0 ? startMs + timing.boosterCooldownSec * 1000 : null],
+    ['oc', timing.ocReadyAtIso ? Date.parse(timing.ocReadyAtIso) : null],
+    ['rankedWar', timing.rankedWarStartAtIso ? Date.parse(timing.rankedWarStartAtIso) : null],
+  ];
+  for (const [key, rawMs] of cdEntries) {
+    const rule = settings.returnBefore?.[key];
+    push(key, DEADLINE_LABELS[key], rawMs, Boolean(rule?.enabled), rule?.enabled ? Number(rule.leewayMinutes) || 0 : 0);
+  }
+
+  // Natural Energy full ETA
+  if (
+    typeof timing.energyMax === 'number' &&
+    typeof timing.energyCurrent === 'number' &&
+    timing.energyCurrent < timing.energyMax
+  ) {
+    const inc = timing.energyIncrement ?? 5;
+    const intSec = timing.energyIntervalSec ?? (timing.isDonator ? 600 : 900);
+    const ticks = Math.ceil((timing.energyMax - timing.energyCurrent) / Math.max(1, inc));
+    push('energyFull', 'Energy full', startMs + ticks * intSec * 1000, settings.wasteEnergyLimit !== null);
+  }
+
+  // Natural Nerve full ETA
+  if (
+    typeof timing.nerveMax === 'number' &&
+    typeof timing.nerveCurrent === 'number' &&
+    timing.nerveCurrent < timing.nerveMax
+  ) {
+    const inc = timing.nerveIncrement ?? 1;
+    const intSec = timing.nerveIntervalSec ?? 300;
+    const ticks = Math.ceil((timing.nerveMax - timing.nerveCurrent) / Math.max(1, inc));
+    push('nerveFull', 'Nerve full', startMs + ticks * intSec * 1000, settings.wasteNerveLimit !== null);
+  }
+
+  list.sort((a, b) => a.offsetMin - b.offsetMin);
+  return list;
 }
 
 export function computePlanningWindow(
@@ -767,6 +868,7 @@ function toPlannedTrip(params: {
   tripNumber: number;
   countryCode: CountryCode;
   bag: SolvedBag;
+  outbound?: SolvedOutboundLeg | null;
   departMs: number;
   landMs: number | null;
   returnMs: number | null;
@@ -780,8 +882,14 @@ function toPlannedTrip(params: {
   note: string | null;
 }): PlannedTrip {
   const info = COUNTRY_MAP.get(params.countryCode)!;
-  const netProfit = params.bag.grossProfit - params.bctCost;
-  const cashNeeded = params.bag.totalCost + params.bctCost;
+  const out = params.outbound ?? null;
+  const outboundProfit = out?.profit ?? 0;
+  const outboundCost = out?.totalCost ?? 0;
+  const outboundRevenue = out?.totalRevenue ?? 0;
+  const netProfit = outboundProfit + params.bag.grossProfit - params.bctCost;
+  const cashNeeded = out
+    ? Math.max(outboundCost + params.bctCost, outboundCost + params.bag.totalCost - outboundRevenue + params.bctCost)
+    : params.bag.totalCost + params.bctCost;
   const roi = cashNeeded > 0 ? (netProfit / cashNeeded) * 100 : 0;
   return {
     tripNumber: params.tripNumber,
@@ -804,6 +912,16 @@ function toPlannedTrip(params: {
     profitPerHour: params.durationMinutes > 0 ? (netProfit / params.durationMinutes) * 60 : 0,
     roiPercent: roi,
     note: params.note,
+    ...(out
+      ? {
+          outboundItems: out.items,
+          outboundCost,
+          outboundRevenue,
+          outboundProfit,
+          noOutboundReason: out.noOutboundReason,
+          inboundProfit: params.bag.grossProfit,
+        }
+      : {}),
   };
 }
 
@@ -818,6 +936,7 @@ export function generateTravelPlan(
   const totalMinutes =
     deadlines.length > 0 ? Math.max(1, Math.min(rawTotalMinutes, deadlines[0].offsetMin)) : rawTotalMinutes;
   const endMs = startMs + totalMinutes * 60_000;
+  const indicators = computeTimelineIndicators(settings, options.timing, startMs, endMs);
   const maxRoundTripMinutes = computeMaxRoundTripMinutes(settings, options.timing);
   const transferMin = Math.max(0, Math.floor(settings.transferMinutes || 0));
   const bctPrice =
@@ -841,6 +960,41 @@ export function generateTravelPlan(
   const initialConsumed = new Map<string, number>();
   const trips: PlannedTrip[] = [];
   let startOffset = 0;
+
+  const twoWayEnabled = Boolean(options.foreignCatalog && options.foreignCatalog.length > 0);
+  const outboundBuySource = options.outboundBuySource ?? 'best_bulk';
+  const respectCityBuyCap = options.respectCityBuyCap ?? true;
+  const outboundByCountry = twoWayEnabled
+    ? buildOutboundByCountry(options.foreignCatalog!, settings)
+    : null;
+  let initialCityBuyLeft = respectCityBuyCap ? MAX_CITY_SHOP_BUY_PER_DAY : Number.MAX_SAFE_INTEGER;
+
+  const solveOutboundIfEnabled = (
+    cc: CountryCode,
+    cashBudget: number | null,
+    tripBct: number,
+    cityLeft: number,
+  ): SolvedOutboundLeg | null => {
+    if (!outboundByCountry) return null;
+    return solveCountryOutbound(
+      outboundByCountry.get(cc) ?? [],
+      settings,
+      outboundBuySource,
+      cashBudget !== null ? Math.max(0, cashBudget - tripBct) : null,
+      respectCityBuyCap,
+      cityLeft,
+    );
+  };
+
+  const cashAfterOutbound = (
+    cashBudget: number | null,
+    tripBct: number,
+    outbound: SolvedOutboundLeg | null,
+  ): number | null => {
+    if (cashBudget === null) return null;
+    if (!outbound) return Math.max(0, cashBudget - tripBct);
+    return Math.max(0, cashBudget - tripBct - outbound.totalCost + outbound.totalRevenue);
+  };
 
   // For Torn trips after the current flight, prefer maxCashPerTrip; fall back to cashOnHand if set.
   const regularCashLimit = settings.maxCashPerTrip ?? settings.cashOnHand;
@@ -879,6 +1033,16 @@ export function generateTravelPlan(
         profitPerHour: 0,
         roiPercent: 0,
         note: `Returning to Torn — next departure ready in ${waitMin + transferMin}m`,
+        ...(twoWayEnabled
+          ? {
+              outboundItems: [],
+              outboundCost: 0,
+              outboundRevenue: 0,
+              outboundProfit: 0,
+              noOutboundReason: 'Returning to Torn',
+              inboundProfit: 0,
+            }
+          : {}),
       });
       startOffset = dur;
     } else if (currentTravel.countryCode) {
@@ -896,6 +1060,53 @@ export function generateTravelPlan(
           !settings.disabledItemIds.includes(e.item.item_id),
       );
       const isNearLanding = currentTravel.status === 'in_abroad' || arrivalOffset <= 10;
+
+      // Value currently carried travel-bag items if flying/abroad in BETA two-way mode
+      const currentCarryItems: CarriedItemSaleValue[] = [];
+      let currentCarryRevenue = 0;
+      if (twoWayEnabled && options.carriedBagItems && options.carriedBagItems.length > 0) {
+        const destCatalog = options.foreignCatalog!.filter((f) => f.country_code === cc);
+        const byItemId = new Map(destCatalog.map((f) => [f.item_id, f]));
+        for (const held of options.carriedBagItems) {
+          const entry = byItemId.get(held.itemId);
+          if (entry) {
+            const hasLiveBm =
+              entry.is_black_market && typeof entry.live_cost === 'number' && entry.live_cost > 0;
+            const sellPrice = hasLiveBm
+              ? Math.round(entry.live_cost!)
+              : Math.round(entry.static_sell_price);
+            const revenue = sellPrice > 0 ? sellPrice * held.qty : 0;
+            currentCarryRevenue += revenue;
+            currentCarryItems.push({
+              itemId: held.itemId,
+              itemName: held.itemName,
+              qty: held.qty,
+              sellPrice,
+              revenue,
+              priceIsLive: hasLiveBm,
+              shopName: entry.shop_name,
+              sellableHere: sellPrice > 0,
+            });
+          } else {
+            currentCarryItems.push({
+              itemId: held.itemId,
+              itemName: held.itemName,
+              qty: held.qty,
+              sellPrice: 0,
+              revenue: 0,
+              priceIsLive: false,
+              shopName: 'Not bought here',
+              sellableHere: false,
+            });
+          }
+        }
+      }
+
+      const activeCashBudget =
+        currentTripCashLimit === null
+          ? null
+          : currentTripCashLimit + currentCarryRevenue;
+
       const cands = makeBagCandidates(
         rawGroup,
         settings.respectAbroadStock,
@@ -904,34 +1115,54 @@ export function generateTravelPlan(
         undefined,
         isNearLanding,
       );
-      const bag = solveCountryBag(cands, settings, currentTripCashLimit);
+      const bag = solveCountryBag(cands, settings, activeCashBudget);
 
       for (const bi of bag.items) {
         const k = `${cc}:${bi.itemId}`;
         initialConsumed.set(k, (initialConsumed.get(k) ?? 0) + bi.qty);
       }
 
-      trips.push(
-        toPlannedTrip({
-          tripNumber: 1,
-          countryCode: cc,
-          bag,
-          departMs: startMs,
-          landMs,
-          returnMs: new Date(landMs + returnOneWay * 60000).getTime(),
-          oneWayMinutes: returnOneWay,
-          durationMinutes: Math.min(totalMinutes, fullDur),
-          bctCost: 0, // Already flying/abroad — no extra BCT required
-          isCurrentTrip: true,
-          currentPhase: currentTravel.status,
-          isRehab: false,
-          isOneWayEnd: false,
-          note:
-            currentTravel.status === 'in_abroad'
-              ? 'Currently abroad — buy this load before flying back'
-              : `In flight (lands in ${arrivalOffset}m) — buy on arrival`,
-        }),
-      );
+      const plannedCurrent = toPlannedTrip({
+        tripNumber: 1,
+        countryCode: cc,
+        bag,
+        outbound: twoWayEnabled
+          ? {
+              items: [],
+              totalQty: 0,
+              totalCost: 0,
+              totalRevenue: currentCarryRevenue,
+              profit: 0,
+              cityQtyUsed: 0,
+              noOutboundReason:
+                currentCarryItems.length > 0
+                  ? null
+                  : currentTravel.status === 'in_abroad'
+                    ? 'Already abroad'
+                    : 'Already in flight',
+            }
+          : null,
+        departMs: startMs,
+        landMs,
+        returnMs: new Date(landMs + returnOneWay * 60000).getTime(),
+        oneWayMinutes: returnOneWay,
+        durationMinutes: Math.min(totalMinutes, fullDur),
+        bctCost: 0,
+        isCurrentTrip: true,
+        currentPhase: currentTravel.status,
+        isRehab: false,
+        isOneWayEnd: false,
+        note:
+          currentTravel.status === 'in_abroad'
+            ? 'Currently abroad — buy this load before flying back'
+            : `In flight (lands in ${arrivalOffset}m) — buy on arrival`,
+      });
+      if (twoWayEnabled && currentCarryItems.length > 0) {
+        plannedCurrent.currentCarryItems = currentCarryItems;
+        plannedCurrent.currentCarryRevenue = currentCarryRevenue;
+        plannedCurrent.totalCashNeeded = Math.max(0, bag.totalCost - currentCarryRevenue);
+      }
+      trips.push(plannedCurrent);
       startOffset = fullDur;
     }
   }
@@ -952,10 +1183,13 @@ export function generateTravelPlan(
           Boolean(settings.enabledCategories[e.item.category]) &&
           !settings.disabledItemIds.includes(e.item.item_id),
       );
+      const rehabCash = trips.length === 0 ? currentTripCashLimit : regularCashLimit;
+      const rehabOutbound = solveOutboundIfEnabled('swi', rehabCash, bctPrice, initialCityBuyLeft);
+      if (rehabOutbound) initialCityBuyLeft = Math.max(0, initialCityBuyLeft - rehabOutbound.cityQtyUsed);
       const bag = solveCountryBag(
         makeBagCandidates(rawGroup, settings.respectAbroadStock, landMs, nowMs, initialConsumed),
         futureBagSettings,
-        trips.length === 0 ? currentTripCashLimit : regularCashLimit,
+        cashAfterOutbound(rehabCash, bctPrice, rehabOutbound),
       );
       for (const bi of bag.items) {
         const k = `swi:${bi.itemId}`;
@@ -967,6 +1201,7 @@ export function generateTravelPlan(
           tripNumber: trips.length + 1,
           countryCode: 'swi',
           bag,
+          outbound: rehabOutbound,
           departMs,
           landMs,
           returnMs: isOw ? null : departMs + swiOneWay * 2 * 60000,
@@ -998,11 +1233,16 @@ export function generateTravelPlan(
           const oneWay = getOneWayFlightMinutes(cc, settings.travelMethod, settings.mailingBook);
           const rt = oneWay * 2 + transferMin;
           const group = enabledCountryGroups.get(cc) ?? [];
-          const bag = solveCountryBag(makeBagCandidates(group, false, startMs, nowMs), futureBagSettings, regularCashLimit);
-          const netProfit = bag.grossProfit - bctPrice;
-          return { cc, oneWay, rt, bag, netProfit };
+          const outbound = solveOutboundIfEnabled(cc, regularCashLimit, bctPrice, initialCityBuyLeft);
+          const bag = solveCountryBag(
+            makeBagCandidates(group, false, startMs, nowMs),
+            futureBagSettings,
+            cashAfterOutbound(regularCashLimit, bctPrice, outbound),
+          );
+          const netProfit = (outbound?.profit ?? 0) + bag.grossProfit - bctPrice;
+          return { cc, oneWay, rt, bag, outbound, netProfit };
         })
-        .filter((a) => a.netProfit > 0 && a.bag.totalQty > 0);
+        .filter((a) => a.netProfit > 0 && (a.bag.totalQty > 0 || (a.outbound?.totalQty ?? 0) > 0));
 
       const dp = new Float64Array(remaining + 1);
       const choice: Array<(typeof actions)[number] | null> = new Array(remaining + 1).fill(null);
@@ -1062,6 +1302,7 @@ export function generateTravelPlan(
             tripNumber: trips.length + 1,
             countryCode: step.a.cc,
             bag: step.a.bag,
+            outbound: step.a.outbound,
             departMs,
             landMs,
             returnMs,
@@ -1084,6 +1325,7 @@ export function generateTravelPlan(
         totalProfit: number;
         endedAbroad: boolean;
         consumed: Map<string, number>;
+        cityBuyLeft: number;
         trips: PlannedTrip[];
       }
 
@@ -1091,7 +1333,14 @@ export function generateTravelPlan(
         ...enabledCodes.map((cc) => getOneWayFlightMinutes(cc, settings.travelMethod, settings.mailingBook)),
       );
       let beam: BeamNode[] = [
-        { offset: startOffset, totalProfit: 0, endedAbroad: false, consumed: initialConsumed, trips: [] },
+        {
+          offset: startOffset,
+          totalProfit: 0,
+          endedAbroad: false,
+          consumed: initialConsumed,
+          cityBuyLeft: initialCityBuyLeft,
+          trips: [],
+        },
       ];
       const completed: BeamNode[] = [];
       let iter = 0;
@@ -1118,13 +1367,14 @@ export function generateTravelPlan(
             const departMs = startMs + node.offset * 60000;
             const landMs = departMs + oneWay * 60000;
             const group = enabledCountryGroups.get(cc) ?? [];
+            const outbound = solveOutboundIfEnabled(cc, regularCashLimit, bctPrice, node.cityBuyLeft);
             const bag = solveCountryBag(
               makeBagCandidates(group, true, landMs, nowMs, node.consumed),
               futureBagSettings,
-              regularCashLimit,
+              cashAfterOutbound(regularCashLimit, bctPrice, outbound),
             );
-            const netProfit = bag.grossProfit - bctPrice;
-            if (bag.totalQty <= 0 || netProfit <= 0) continue;
+            const netProfit = (outbound?.profit ?? 0) + bag.grossProfit - bctPrice;
+            if ((bag.totalQty <= 0 && (outbound?.totalQty ?? 0) <= 0) || netProfit <= 0) continue;
 
             if (canRt) {
               expanded = true;
@@ -1137,6 +1387,7 @@ export function generateTravelPlan(
                 tripNumber: node.trips.length + 1,
                 countryCode: cc,
                 bag,
+                outbound,
                 departMs,
                 landMs,
                 returnMs: departMs + oneWay * 2 * 60000,
@@ -1154,6 +1405,7 @@ export function generateTravelPlan(
                 totalProfit: node.totalProfit + netProfit,
                 endedAbroad: false,
                 consumed: nextConsumed,
+                cityBuyLeft: Math.max(0, node.cityBuyLeft - (outbound?.cityQtyUsed ?? 0)),
                 trips: [...node.trips, trip],
               });
             }
@@ -1164,6 +1416,7 @@ export function generateTravelPlan(
                 tripNumber: node.trips.length + 1,
                 countryCode: cc,
                 bag,
+                outbound,
                 departMs,
                 landMs,
                 returnMs: null,
@@ -1181,6 +1434,7 @@ export function generateTravelPlan(
                 totalProfit: node.totalProfit + netProfit,
                 endedAbroad: true,
                 consumed: node.consumed,
+                cityBuyLeft: Math.max(0, node.cityBuyLeft - (outbound?.cityQtyUsed ?? 0)),
                 trips: [...node.trips, trip],
               });
             }
@@ -1217,6 +1471,8 @@ export function generateTravelPlan(
   }
 
   const totalProfit = trips.reduce((s, t) => s + t.profit, 0);
+  const totalOutboundProfit = trips.reduce((s, t) => s + (t.outboundProfit ?? 0), 0);
+  const totalInboundProfit = trips.reduce((s, t) => s + (t.inboundProfit ?? (t.profit + t.bctCost)), 0);
   const totalCashTurnover = trips.reduce((s, t) => s + t.totalCashNeeded, 0);
   const peakCashRequired = trips.reduce((m, t) => Math.max(m, t.totalCashNeeded), 0);
   const totalItemsBought = trips.reduce((s, t) => s + t.totalQty, 0);
@@ -1355,10 +1611,12 @@ export function generateTravelPlan(
     totalWindowMinutes: totalMinutes,
     maxRoundTripMinutes,
     deadlines,
+    indicators,
     bctPrice,
     trips: enrichedTrips,
     summary: {
       totalProfit,
+      ...(twoWayEnabled ? { totalOutboundProfit, totalInboundProfit } : {}),
       totalCashTurnover,
       peakCashRequired,
       totalTrips: trips.length,

@@ -99,7 +99,32 @@ async function fetchLiveFallback(notice?: string): Promise<MarketFeedResult> {
   return { items, foreignCatalog: [], bctPrice, source: 'live-fallback', fetchedAtIso: nowIso, notice };
 }
 
+const SUPABASE_CACHE_TTL_MS = 20_000;
+const FALLBACK_CACHE_TTL_MS = 10_000;
+
+let cachedFeed: { value: MarketFeedResult; expiresAt: number } | null = null;
+let inflightFeed: Promise<MarketFeedResult> | null = null;
+
 export async function loadMarketFeed(): Promise<MarketFeedResult> {
+  if (cachedFeed && Date.now() < cachedFeed.expiresAt) {
+    return cachedFeed.value;
+  }
+  if (inflightFeed) {
+    return inflightFeed;
+  }
+  inflightFeed = loadMarketFeedUncached()
+    .then((result) => {
+      const ttl = result.source === 'supabase' ? SUPABASE_CACHE_TTL_MS : FALLBACK_CACHE_TTL_MS;
+      cachedFeed = { value: result, expiresAt: Date.now() + ttl };
+      return result;
+    })
+    .finally(() => {
+      inflightFeed = null;
+    });
+  return inflightFeed;
+}
+
+async function loadMarketFeedUncached(): Promise<MarketFeedResult> {
   const client = getSupabasePublicServer();
   if (!client) {
     return fetchLiveFallback('Using direct live feeds (Supabase env not configured).');
