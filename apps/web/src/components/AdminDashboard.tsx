@@ -1,10 +1,10 @@
 'use client';
 
-import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   ArrowDown,
+  ArrowLeft,
   ArrowUp,
   ArrowUpDown,
   Database,
@@ -232,19 +232,30 @@ export function AdminDashboard() {
       <header className="sticky top-0 z-20 border-b border-[#20242c] bg-[#0b0c0e]/92 backdrop-blur">
         <div className="mx-auto flex h-[52px] max-w-[1440px] items-center justify-between px-4 sm:px-6">
           <div className="flex items-center gap-2.5">
-            <Link href="/" className="text-[15px] font-semibold tracking-tight text-[#eceef2] hover:opacity-85">
+            <a
+              href="/"
+              title="Back to planner"
+              className="py-1 text-[15px] font-semibold tracking-tight text-[#eceef2] transition hover:opacity-85"
+            >
               torn<span className="text-[#4c5463]">.</span>travel
-            </Link>
+            </a>
             <span className="rounded bg-[#fbbf24]/15 px-1.5 py-0.5 text-[10px] font-semibold text-[#fbbf24]">
               ADMIN
             </span>
           </div>
           <div className="flex items-center gap-3 text-[12px]">
             {data && (
-              <span className="text-[#9aa3b2]">
+              <span className="hidden text-[#9aa3b2] sm:inline">
                 {data.admin.name} <span className="font-mono-num text-[#677080]">#{data.admin.playerId}</span>
               </span>
             )}
+            <a
+              href="/"
+              className="inline-flex items-center gap-1 rounded border border-[#20242c] bg-[#111317] px-2.5 py-1 text-[#9aa3b2] transition hover:border-[#3d4452] hover:text-[#eceef2]"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span>Planner</span>
+            </a>
             <button
               type="button"
               onClick={() => void load()}
@@ -284,9 +295,9 @@ export function AdminDashboard() {
                 className="w-full rounded border border-[#20242c] bg-[#16191f] px-3 py-2 text-[13px] text-[#eceef2] focus:border-[#3d4452] focus:outline-none"
               />
               <div className="flex justify-between">
-                <Link href="/" className="py-2 text-[12px] text-[#9aa3b2] hover:text-[#eceef2]">
+                <a href="/" className="py-2 text-[12px] text-[#9aa3b2] hover:text-[#eceef2]">
                   Back to planner
-                </Link>
+                </a>
                 <button
                   type="submit"
                   className="rounded bg-[#eceef2] px-4 py-2 text-[12px] font-medium text-[#0b0c0e] hover:bg-white"
