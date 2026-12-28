@@ -24,15 +24,15 @@ export default function TermsPage() {
       <main className="mx-auto w-full max-w-3xl flex-1 space-y-6 px-4 py-8 text-[14px] leading-relaxed text-[#c9d0dc] sm:px-6">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-[#eceef2]">Terms &amp; Conditions</h1>
-          <p className="mt-1 text-[12px] text-[#7c8596]">Last updated: December 27, 2026</p>
+          <p className="mt-1 text-[12px] text-[#7c8596]">Last updated: December 28, 2026</p>
         </div>
 
         <section className="space-y-2 rounded-lg border border-[#20242c] bg-[#111317] p-4 sm:p-5">
           <h2 className="text-[15px] font-semibold text-[#eceef2]">1. Unofficial community tool</h2>
           <p className="text-[13px] text-[#9aa3b2]">
-            torn.travel is a free, independent fan tool built for Torn City players. It is not affiliated with,
-            endorsed by, or sponsored by Torn Ltd. All in-game actions remain solely your responsibility under Torn
-            City&apos;s official Rules and Terms of Service.
+            torn.travel is a free, ad-free, independent fan tool built for Torn City players. It is not affiliated with,
+            endorsed by, or sponsored by Torn Ltd. It never asks for your Torn password or automates in-game actions.
+            All in-game actions remain solely your responsibility under Torn City&apos;s official Rules and Terms of Service.
           </p>
         </section>
 
