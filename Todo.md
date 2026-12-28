@@ -13,3 +13,6 @@
   - [ ] Optional: add `NEXT_PUBLIC_CF_WEB_ANALYTICS_TOKEN` for cookieless Core Web Vitals & traffic stats.
 - [ ] **Uptime monitoring**: Add free UptimeRobot / Better Stack pings on `https://torn-poller-cloudflare.rounaksaha13.workers.dev/health` and the production site URL.
 - [ ] **Soft launch (48–72 hrs)**: Share with 5–10 faction mates, then query `public.v_prediction_accuracy` and `public.analytics_daily_events` to review hit/miss accuracy and tune the `±3%` variance buffer.
+- [ ] **Google Analytics / Google Ads (deferred)**:
+  - *Note*: Torn's community API guidelines strongly discourage third-party ad networks on tools using Torn API data, and Torn players often reject GA/AdSense trackers.
+  - Prefer **Cloudflare Web Analytics** (free, cookieless) first; only add GA4 / AdSense after custom domain verification, `ads.txt`, GDPR consent mode, CSP updates (`googletagmanager.com` / `googlesyndication.com`), and Privacy Policy updates.

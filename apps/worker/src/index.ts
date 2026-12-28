@@ -599,7 +599,7 @@ async function handleAdminSummary(request: Request, env: Env): Promise<Response>
         predicted_next_restock_at: string | null;
       }>>(
         env,
-        'stock_restock_stats?restock_samples=gt.0&order=cycle_samples.desc,restock_samples.desc&limit=40',
+        'stock_restock_stats?order=cycle_samples.desc,restock_samples.desc&limit=500',
       ),
       callSupabaseGet<Array<{ id: number; name: string }>>(env, 'items?select=id,name&limit=1000'),
     ]);
@@ -615,6 +615,7 @@ async function handleAdminSummary(request: Request, env: Env): Promise<Response>
       return {
         ...rs,
         item_name: nameMap.get(rs.item_id) ?? `#${rs.item_id}`,
+        category: classifyItemCategory(rs.item_id),
         calibrated_confidence: calibratedConf,
       };
     });

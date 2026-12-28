@@ -49,6 +49,13 @@ import {
 } from '@/lib/ui-tokens';
 import { CountryFlag } from './CountryFlag';
 
+function tornBuyUrl(itemId: number, itemName: string, buySource: OutboundBuySource): string {
+  if (buySource === 'city_buy') {
+    return 'https://www.torn.com/shops.php';
+  }
+  return `https://www.torn.com/page.php?sid=ItemMarket#/market/view=search&itemID=${itemId}&itemName=${encodeURIComponent(itemName)}`;
+}
+
 const BUY_SOURCE_LABELS: Array<[OutboundBuySource, string]> = [
   ['best_bulk', 'Best bulk'],
   ['bazaar_average', 'Bazaar avg'],
@@ -693,20 +700,41 @@ export const TravelPlanView = memo(function TravelPlanView({
                         Out: {trip.isCurrentTrip ? (trip.noOutboundReason ?? 'Already traveling') : 'Fly empty'}
                       </div>
                     ) : (
-                      trip.outboundItems.map((oi) => (
-                        <div key={`out-${oi.itemId}`} className="flex flex-wrap items-center gap-1.5">
-                          <span className="text-[10px] font-medium uppercase text-[#fbbf24]">Out</span>
-                          <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${CATEGORY_DOT[oi.category]}`} />
-                          <span className="font-mono-num text-[#9aa3b2]">{oi.qty}×</span>
-                          <span className="text-[#eceef2]">{oi.itemName}</span>
-                          <span className={`text-[10px] font-medium ${SHORT_BUY_SRC[oi.buySource].cls}`}>
-                            {SHORT_BUY_SRC[oi.buySource].label}
-                          </span>
-                          <span className="rounded bg-[#1a1d24] px-1 py-0.5 text-[9px] text-[#7c8596]">
-                            {oi.priceIsLive ? 'live BM' : '75%'}
-                          </span>
-                        </div>
-                      ))
+                      <div className="flex flex-col gap-1.5">
+                        {trip.outboundItems.map((oi) => (
+                          <div key={`out-${oi.itemId}`} className="flex flex-col">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="text-[10px] font-medium uppercase text-[#fbbf24]">Out</span>
+                              <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${CATEGORY_DOT[oi.category]}`} />
+                              <span className="font-mono-num text-[#9aa3b2]">{oi.qty}×</span>
+                              <a
+                                href={tornBuyUrl(oi.itemId, oi.itemName, oi.buySource)}
+                                target="_blank"
+                                rel="noreferrer noopener"
+                                className="inline-flex items-center gap-1 text-[#eceef2] underline-offset-2 transition hover:text-[#93c5fd] hover:underline"
+                              >
+                                <span>{oi.itemName}</span>
+                                <ExternalLink className="h-2.5 w-2.5 shrink-0 text-[#677080]" />
+                              </a>
+                              <span className={`text-[10px] font-medium ${SHORT_BUY_SRC[oi.buySource].cls}`}>
+                                {SHORT_BUY_SRC[oi.buySource].label}
+                              </span>
+                              <span className="rounded bg-[#1a1d24] px-1 py-0.5 text-[9px] text-[#7c8596]">
+                                {oi.priceIsLive ? 'live BM' : '75%'}
+                              </span>
+                            </div>
+                            <div className="font-mono-num pl-7 text-[10px] text-[#7c8596]">
+                              {formatMoney(oi.buyPrice)}
+                              <span className="mx-1 text-[#4c5463]">→</span>
+                              {formatMoney(oi.sellPrice)}{' '}
+                              <span className={oi.profit >= 0 ? 'text-[#4ade80]' : 'text-[#f87171]'}>
+                                ({oi.profit >= 0 ? '+' : ''}
+                                {formatMoney(oi.profit)})
+                              </span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
                     )}
                   </div>
                 )}
@@ -865,22 +893,37 @@ export const TravelPlanView = memo(function TravelPlanView({
                           {trip.isCurrentTrip ? (trip.noOutboundReason ?? 'Already traveling') : 'Fly empty'}
                         </span>
                       ) : (
-                        <div className="flex flex-col gap-0.5">
+                        <div className="flex flex-col gap-1.5">
                           {trip.outboundItems.map((oi) => (
-                            <div
-                              key={oi.itemId}
-                              title={`${oi.shopName} · Buy ${formatMoney(oi.buyPrice)} (${oi.buySource}) → Sell ${formatMoney(oi.sellPrice)} (${oi.priceIsLive ? 'live Black Market' : '75% shop'}) · +${formatMoney(oi.profit)}`}
-                              className="inline-flex items-center gap-1.5 whitespace-nowrap"
-                            >
-                              <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${CATEGORY_DOT[oi.category]}`} />
-                              <span className="font-mono-num text-[#9aa3b2]">{oi.qty}×</span>
-                              <span className="text-[#eceef2]">{oi.itemName}</span>
-                              <span className={`text-[10px] font-medium ${SHORT_BUY_SRC[oi.buySource].cls}`}>
-                                {SHORT_BUY_SRC[oi.buySource].label}
-                              </span>
-                              <span className="rounded bg-[#1a1d24] px-1 py-0.5 text-[9px] text-[#7c8596]">
-                                {oi.priceIsLive ? 'live BM' : '75%'}
-                              </span>
+                            <div key={oi.itemId} className="flex flex-col whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1.5">
+                                <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${CATEGORY_DOT[oi.category]}`} />
+                                <span className="font-mono-num text-[#9aa3b2]">{oi.qty}×</span>
+                                <a
+                                  href={tornBuyUrl(oi.itemId, oi.itemName, oi.buySource)}
+                                  target="_blank"
+                                  rel="noreferrer noopener"
+                                  className="inline-flex items-center gap-1 text-[#eceef2] underline-offset-2 transition hover:text-[#93c5fd] hover:underline"
+                                >
+                                  <span>{oi.itemName}</span>
+                                  <ExternalLink className="h-2.5 w-2.5 shrink-0 text-[#677080]" />
+                                </a>
+                                <span className={`text-[10px] font-medium ${SHORT_BUY_SRC[oi.buySource].cls}`}>
+                                  {SHORT_BUY_SRC[oi.buySource].label}
+                                </span>
+                                <span className="rounded bg-[#1a1d24] px-1 py-0.5 text-[9px] text-[#7c8596]">
+                                  {oi.priceIsLive ? 'live BM' : '75%'}
+                                </span>
+                              </div>
+                              <div className="font-mono-num pl-3 text-[11px] text-[#7c8596]">
+                                {formatMoney(oi.buyPrice)}
+                                <span className="mx-1 text-[#4c5463]">→</span>
+                                {formatMoney(oi.sellPrice)}{' '}
+                                <span className={oi.profit >= 0 ? 'text-[#4ade80]' : 'text-[#f87171]'}>
+                                  ({oi.profit >= 0 ? '+' : ''}
+                                  {formatMoney(oi.profit)})
+                                </span>
+                              </div>
                             </div>
                           ))}
                         </div>

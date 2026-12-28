@@ -1,17 +1,52 @@
 'use client';
 
 import Link from 'next/link';
-import { useCallback, useEffect, useState } from 'react';
-import { Activity, Database, Lock, RefreshCw, TrendingUp } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  Activity,
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
+  Database,
+  Lock,
+  RefreshCw,
+  Search,
+  TrendingUp,
+} from 'lucide-react';
+import {
+  CATEGORY_LABELS,
+  CATEGORY_ORDER,
+  COUNTRY_MAP,
+  classifyItemCategory,
+  tornItemImageUrl,
+  type CountryCode,
+  type ItemCategory,
+} from '@torn-travel/core';
 import { TORN_KEY_STORAGE_KEY } from '@/lib/torn-client';
 import { formatDurationShort } from '@/lib/format';
 import { CountryFlag } from './CountryFlag';
-import type { CountryCode } from '@torn-travel/core';
 
 const WORKER_ADMIN_URL =
   (process.env.NEXT_PUBLIC_WORKER_TELEMETRY_URL
     ? new URL(process.env.NEXT_PUBLIC_WORKER_TELEMETRY_URL).origin
     : 'https://torn-poller-cloudflare.rounaksaha13.workers.dev') + '/admin/summary';
+
+interface VelocityRow {
+  country_code: CountryCode;
+  item_id: number;
+  item_name: string;
+  category?: ItemCategory;
+  restock_samples: number;
+  cycle_samples: number;
+  avg_restock_qty: number;
+  avg_restock_interval_min: number | null;
+  restock_interval_stddev_min: number | null;
+  avg_stock_duration_min: number | null;
+  avg_drain_per_min: number;
+  confidence: number;
+  calibrated_confidence: number;
+  predicted_next_restock_at: string | null;
+}
 
 interface AdminPayload {
   admin: { playerId: number; name: string };
@@ -45,25 +80,30 @@ interface AdminPayload {
     planner_mode: string;
     sample_count: number;
   }>;
-  velocity: Array<{
-    country_code: CountryCode;
-    item_id: number;
-    item_name: string;
-    restock_samples: number;
-    cycle_samples: number;
-    avg_restock_qty: number;
-    avg_restock_interval_min: number | null;
-    restock_interval_stddev_min: number | null;
-    avg_stock_duration_min: number | null;
-    avg_drain_per_min: number;
-    confidence: number;
-    calibrated_confidence: number;
-    predicted_next_restock_at: string | null;
-  }>;
+  velocity: VelocityRow[];
 }
+
+type SortCol =
+  | 'item_name'
+  | 'cycle_samples'
+  | 'avg_restock_interval_min'
+  | 'avg_stock_duration_min'
+  | 'avg_restock_qty'
+  | 'avg_drain_per_min'
+  | 'confidence'
+  | 'calibrated_confidence';
 
 function fmtMb(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function sortArrow(active: boolean, dir: 'asc' | 'desc') {
+  if (!active) return <ArrowUpDown className="inline h-3 w-3 opacity-40" />;
+  return dir === 'asc' ? (
+    <ArrowUp className="inline h-3 w-3 text-[#eceef2]" />
+  ) : (
+    <ArrowDown className="inline h-3 w-3 text-[#eceef2]" />
+  );
 }
 
 export function AdminDashboard() {
@@ -72,10 +112,27 @@ export function AdminDashboard() {
   const [loading, setLoading] = useState(true);
   const [keyInput, setKeyInput] = useState('');
 
+  const [query, setQuery] = useState('');
+  const [catFilter, setCatFilter] = useState<ItemCategory | 'all'>('all');
+  const [sortCol, setSortCol] = useState<SortCol>('cycle_samples');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
+
+  const toggleSort = (col: SortCol) => {
+    if (sortCol === col) setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
+    else {
+      setSortCol(col);
+      setSortDir(col === 'item_name' ? 'asc' : 'desc');
+    }
+  };
+
   const load = useCallback(async (overrideKey?: string) => {
     setLoading(true);
     setError(null);
-    const key = (overrideKey ?? (typeof window !== 'undefined' ? localStorage.getItem(TORN_KEY_STORAGE_KEY) : '') ?? '').trim();
+    const key = (
+      overrideKey ??
+      (typeof window !== 'undefined' ? localStorage.getItem(TORN_KEY_STORAGE_KEY) : '') ??
+      ''
+    ).trim();
     if (!key) {
       setError('Connect your Torn API key (Lithium69 #3815420) to verify admin access.');
       setLoading(false);
@@ -104,6 +161,57 @@ export function AdminDashboard() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  const normalizedVelocity = useMemo(
+    () =>
+      (data?.velocity ?? []).map((v) => ({
+        ...v,
+        category: v.category ?? classifyItemCategory(v.item_id),
+      })),
+    [data?.velocity],
+  );
+
+  const categoryCounts = useMemo(() => {
+    const counts: Record<ItemCategory | 'all', number> = {
+      all: normalizedVelocity.length,
+      plushie: 0,
+      flower: 0,
+      drug: 0,
+      contraband: 0,
+      other: 0,
+    };
+    for (const v of normalizedVelocity) counts[v.category] += 1;
+    return counts;
+  }, [normalizedVelocity]);
+
+  const visibleVelocity = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const filtered = normalizedVelocity.filter((v) => {
+      if (catFilter !== 'all' && v.category !== catFilter) return false;
+      if (!q) return true;
+      const countryName = COUNTRY_MAP.get(v.country_code)?.name.toLowerCase() ?? '';
+      return (
+        v.item_name.toLowerCase().includes(q) ||
+        countryName.includes(q) ||
+        v.country_code.includes(q) ||
+        String(v.item_id).includes(q)
+      );
+    });
+    filtered.sort((a, b) => {
+      if (sortCol === 'item_name') {
+        return sortDir === 'asc'
+          ? a.item_name.localeCompare(b.item_name)
+          : b.item_name.localeCompare(a.item_name);
+      }
+      const av = a[sortCol];
+      const bv = b[sortCol];
+      const aNum = av === null || av === undefined ? -1 : Number(av);
+      const bNum = bv === null || bv === undefined ? -1 : Number(bv);
+      const diff = aNum - bNum;
+      return sortDir === 'asc' ? diff : -diff;
+    });
+    return filtered;
+  }, [normalizedVelocity, query, catFilter, sortCol, sortDir]);
 
   const totalClicks = (data?.analytics ?? []).reduce((s, r) => s + Number(r.hit_count || 0), 0);
   const outcomeCounts = (data?.accuracy ?? []).reduce(
@@ -253,69 +361,167 @@ export function AdminDashboard() {
               </div>
             </div>
 
-            {/* High-Velocity Prediction Confidence */}
+            {/* Prediction Confidence across ALL tracked items */}
             <section className="rounded-lg border border-[#20242c] bg-[#111317]">
-              <div className="border-b border-[#20242c] px-4 py-3">
-                <h2 className="text-[14px] font-semibold">High-velocity item prediction confidence</h2>
-                <p className="text-[11px] text-[#7c8596]">
-                  Calibrated confidence factors both cycle sample count and interval stability (CV = stddev / mean).
-                </p>
+              <div className="space-y-3 border-b border-[#20242c] px-4 py-3">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <div>
+                    <h2 className="text-[14px] font-semibold">
+                      Prediction confidence ({visibleVelocity.length}/{normalizedVelocity.length} items)
+                    </h2>
+                    <p className="text-[11px] text-[#7c8596]">
+                      Raw conf only counts samples (hits 100% fast — overly optimistic). Calibrated penalizes timing jitter (σ / interval).
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative min-w-[200px] flex-1">
+                    <Search className="pointer-events-none absolute top-2 left-2.5 h-3.5 w-3.5 text-[#7c8596]" />
+                    <input
+                      value={query}
+                      onChange={(e) => setQuery(e.target.value)}
+                      placeholder="Search item, country, or ID"
+                      className="w-full rounded border border-[#20242c] bg-[#16191f] py-1.5 pr-3 pl-8 text-[12px] text-[#eceef2] placeholder:text-[#555d6e] focus:border-[#3d4452] focus:outline-none"
+                    />
+                  </div>
+                  <div className="flex flex-wrap gap-1.5 text-[11px]">
+                    {(['all', ...CATEGORY_ORDER] as Array<'all' | ItemCategory>).map((cat) => (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => setCatFilter(cat)}
+                        className={`rounded border px-2 py-1 transition ${
+                          catFilter === cat
+                            ? 'border-[#eceef2] bg-[#eceef2] font-medium text-[#0b0c0e]'
+                            : 'border-[#20242c] bg-[#16191f] text-[#9aa3b2] hover:text-[#eceef2]'
+                        }`}
+                      >
+                        {cat === 'all' ? 'All' : CATEGORY_LABELS[cat]}{' '}
+                        <span className="font-mono-num opacity-70">{categoryCounts[cat]}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
               </div>
-              <div className="overflow-x-auto">
-                <table className="w-full min-w-[760px] text-left text-[12px]">
-                  <thead className="border-b border-[#1c2027] text-[11px] text-[#7c8596]">
+
+              <div className="max-h-[560px] overflow-auto">
+                <table className="w-full min-w-[820px] text-left text-[12px]">
+                  <thead className="sticky top-0 z-10 border-b border-[#1c2027] bg-[#16191f] text-[11px] text-[#7c8596]">
                     <tr>
-                      <th className="px-4 py-2 font-normal">Item</th>
-                      <th className="px-3 py-2 text-right font-normal">Cycles</th>
-                      <th className="px-3 py-2 text-right font-normal">Interval ± σ</th>
-                      <th className="px-3 py-2 text-right font-normal">Lasts</th>
-                      <th className="px-3 py-2 text-right font-normal">Avg qty</th>
-                      <th className="px-3 py-2 text-right font-normal">Drain/m</th>
-                      <th className="px-3 py-2 text-right font-normal">Raw conf</th>
-                      <th className="px-4 py-2 text-right font-normal">Calibrated</th>
+                      <th className="px-4 py-2 font-normal">
+                        <button type="button" onClick={() => toggleSort('item_name')} className="inline-flex items-center gap-1 hover:text-[#eceef2]">
+                          <span>Item</span>
+                          {sortArrow(sortCol === 'item_name', sortDir)}
+                        </button>
+                      </th>
+                      <th className="px-3 py-2 text-right font-normal">
+                        <button type="button" onClick={() => toggleSort('cycle_samples')} className="inline-flex items-center gap-1 hover:text-[#eceef2]">
+                          <span>Cycles</span>
+                          {sortArrow(sortCol === 'cycle_samples', sortDir)}
+                        </button>
+                      </th>
+                      <th className="px-3 py-2 text-right font-normal">
+                        <button type="button" onClick={() => toggleSort('avg_restock_interval_min')} className="inline-flex items-center gap-1 hover:text-[#eceef2]">
+                          <span>Interval ± σ</span>
+                          {sortArrow(sortCol === 'avg_restock_interval_min', sortDir)}
+                        </button>
+                      </th>
+                      <th className="px-3 py-2 text-right font-normal">
+                        <button type="button" onClick={() => toggleSort('avg_stock_duration_min')} className="inline-flex items-center gap-1 hover:text-[#eceef2]">
+                          <span>Lasts</span>
+                          {sortArrow(sortCol === 'avg_stock_duration_min', sortDir)}
+                        </button>
+                      </th>
+                      <th className="px-3 py-2 text-right font-normal">
+                        <button type="button" onClick={() => toggleSort('avg_restock_qty')} className="inline-flex items-center gap-1 hover:text-[#eceef2]">
+                          <span>Avg qty</span>
+                          {sortArrow(sortCol === 'avg_restock_qty', sortDir)}
+                        </button>
+                      </th>
+                      <th className="px-3 py-2 text-right font-normal">
+                        <button type="button" onClick={() => toggleSort('avg_drain_per_min')} className="inline-flex items-center gap-1 hover:text-[#eceef2]">
+                          <span>Drain/m</span>
+                          {sortArrow(sortCol === 'avg_drain_per_min', sortDir)}
+                        </button>
+                      </th>
+                      <th className="px-3 py-2 text-right font-normal" title="Sample-count-only confidence stored in Postgres (hits 100% after ~10 samples regardless of jitter)">
+                        <button type="button" onClick={() => toggleSort('confidence')} className="inline-flex items-center gap-1 hover:text-[#eceef2]">
+                          <span>Raw conf</span>
+                          {sortArrow(sortCol === 'confidence', sortDir)}
+                        </button>
+                      </th>
+                      <th className="px-4 py-2 text-right font-normal" title="Sample factor × interval stability (1 - 0.65 × σ/mean)">
+                        <button type="button" onClick={() => toggleSort('calibrated_confidence')} className="inline-flex items-center gap-1 hover:text-[#eceef2]">
+                          <span>Calibrated</span>
+                          {sortArrow(sortCol === 'calibrated_confidence', sortDir)}
+                        </button>
+                      </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#1a1d24]">
-                    {data.velocity.map((v) => (
-                      <tr key={`${v.country_code}-${v.item_id}`} className="hover:bg-[#16191f]/60">
-                        <td className="px-4 py-2">
-                          <div className="flex items-center gap-2">
-                            <CountryFlag code={v.country_code} size="sm" />
-                            <span className="font-medium text-[#eceef2]">{v.item_name}</span>
-                          </div>
-                        </td>
-                        <td className="font-mono-num px-3 py-2 text-right text-[#9aa3b2]">{v.cycle_samples}</td>
-                        <td className="font-mono-num px-3 py-2 text-right text-[#eceef2]">
-                          {v.avg_restock_interval_min ? formatDurationShort(v.avg_restock_interval_min) : '—'}
-                          {v.restock_interval_stddev_min !== null ? ` ±${v.restock_interval_stddev_min}m` : ''}
-                        </td>
-                        <td className="font-mono-num px-3 py-2 text-right text-[#9aa3b2]">
-                          {v.avg_stock_duration_min ? formatDurationShort(v.avg_stock_duration_min) : '—'}
-                        </td>
-                        <td className="font-mono-num px-3 py-2 text-right text-[#9aa3b2]">
-                          {v.avg_restock_qty?.toLocaleString() ?? '—'}
-                        </td>
-                        <td className="font-mono-num px-3 py-2 text-right text-[#9aa3b2]">
-                          {Number(v.avg_drain_per_min || 0).toFixed(1)}
-                        </td>
-                        <td className="font-mono-num px-3 py-2 text-right text-[#677080]">
-                          {(Number(v.confidence || 0) * 100).toFixed(0)}%
-                        </td>
-                        <td className="font-mono-num px-4 py-2 text-right">
-                          <span
-                            className={
-                              v.calibrated_confidence >= 0.75
-                                ? 'text-[#4ade80]'
-                                : v.calibrated_confidence >= 0.45
-                                  ? 'text-[#fbbf24]'
-                                  : 'text-[#f87171]'
-                            }
-                          >
-                            {(v.calibrated_confidence * 100).toFixed(0)}%
-                          </span>
+                    {visibleVelocity.length === 0 ? (
+                      <tr>
+                        <td colSpan={8} className="px-4 py-8 text-center text-[#7c8596]">
+                          No items match this filter.
                         </td>
                       </tr>
-                    ))}
+                    ) : (
+                      visibleVelocity.map((v) => (
+                        <tr key={`${v.country_code}-${v.item_id}`} className="hover:bg-[#16191f]/60">
+                          <td className="px-4 py-2">
+                            <div className="flex items-center gap-2">
+                              <CountryFlag code={v.country_code} size="sm" />
+                              <img
+                                src={tornItemImageUrl(v.item_id)}
+                                alt=""
+                                width={20}
+                                height={20}
+                                loading="lazy"
+                                decoding="async"
+                                className="h-5 w-5 shrink-0 object-contain"
+                                onError={(ev) => {
+                                  (ev.currentTarget as HTMLImageElement).style.display = 'none';
+                                }}
+                              />
+                              <span className="truncate font-medium text-[#eceef2]">{v.item_name}</span>
+                            </div>
+                          </td>
+                          <td className="font-mono-num px-3 py-2 text-right text-[#9aa3b2]">{v.cycle_samples}</td>
+                          <td className="font-mono-num px-3 py-2 text-right text-[#eceef2]">
+                            {v.avg_restock_interval_min ? formatDurationShort(v.avg_restock_interval_min) : '—'}
+                            {v.restock_interval_stddev_min !== null ? ` ±${v.restock_interval_stddev_min}m` : ''}
+                          </td>
+                          <td className="font-mono-num px-3 py-2 text-right text-[#9aa3b2]">
+                            {v.avg_stock_duration_min ? formatDurationShort(v.avg_stock_duration_min) : '—'}
+                          </td>
+                          <td className="font-mono-num px-3 py-2 text-right text-[#9aa3b2]">
+                            {v.avg_restock_qty ? v.avg_restock_qty.toLocaleString() : '—'}
+                          </td>
+                          <td className="font-mono-num px-3 py-2 text-right text-[#9aa3b2]">
+                            {Number(v.avg_drain_per_min || 0).toFixed(1)}
+                          </td>
+                          <td className="font-mono-num px-3 py-2 text-right text-[#677080]">
+                            {(Number(v.confidence || 0) * 100).toFixed(0)}%
+                          </td>
+                          <td className="font-mono-num px-4 py-2 text-right">
+                            <span
+                              className={
+                                v.calibrated_confidence >= 0.75
+                                  ? 'text-[#4ade80]'
+                                  : v.calibrated_confidence >= 0.45
+                                    ? 'text-[#fbbf24]'
+                                    : v.calibrated_confidence > 0
+                                      ? 'text-[#f87171]'
+                                      : 'text-[#555d6e]'
+                              }
+                            >
+                              {(v.calibrated_confidence * 100).toFixed(0)}%
+                            </span>
+                          </td>
+                        </tr>
+                      ))
+                    )}
                   </tbody>
                 </table>
               </div>
