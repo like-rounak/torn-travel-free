@@ -46,10 +46,10 @@ export class TornApiError extends Error {
     super(message);
     this.name = 'TornApiError';
     this.code = code;
-    // #2 incorrect key, #18 paused key -> stop polling until user fixes key
-    this.fatalKey = code === 2 || code === 18;
-    // #5 too many requests, #9 API disabled -> back off gently
-    this.rateLimited = code === 5 || code === 9;
+    // #1 empty, #2 incorrect, #10 fedded owner, #13 inactive, #18 paused -> stop polling immediately
+    this.fatalKey = code === 1 || code === 2 || code === 10 || code === 13 || code === 18;
+    // #5 too many requests, #8 IP block, #9 API disabled, #14 daily read limit -> back off gently
+    this.rateLimited = code === 5 || code === 8 || code === 9 || code === 14;
   }
 }
 
