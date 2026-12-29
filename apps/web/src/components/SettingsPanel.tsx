@@ -143,6 +143,10 @@ export const SettingsPanel = memo(function SettingsPanel({
   const [showImport, setShowImport] = useState(false);
   const [importText, setImportText] = useState('');
   const [importMsg, setImportMsg] = useState<string | null>(null);
+  // Draft values keep dragging at 60fps and prevent the plan table above from shifting mid-drag.
+  const [draftCashStep, setDraftCashStep] = useState<number | null>(null);
+  const [draftEnergy, setDraftEnergy] = useState<number | null>(null);
+  const [draftNerve, setDraftNerve] = useState<number | null>(null);
   const now = Date.now();
 
   const handleExportCode = async () => {
@@ -177,13 +181,50 @@ export const SettingsPanel = memo(function SettingsPanel({
     }
   };
 
-  const cashSliderVal = cashToSlider(settings.maxCashPerTrip);
+  const cashSliderVal = draftCashStep ?? cashToSlider(settings.maxCashPerTrip);
+  const displayedMaxCash = draftCashStep !== null ? sliderToCash(draftCashStep) : settings.maxCashPerTrip;
   const energyCap = timing?.energyMax ?? (timing?.isDonator ? 150 : 100);
   const nerveCap = timing?.nerveMax ?? 55;
+  const displayedEnergy =
+    draftEnergy !== null
+      ? draftEnergy > energyCap
+        ? null
+        : draftEnergy
+      : settings.wasteEnergyLimit;
+  const displayedNerve =
+    draftNerve !== null
+      ? draftNerve > nerveCap
+        ? null
+        : draftNerve
+      : settings.wasteNerveLimit;
   const maxRtMin = computeMaxRoundTripMinutes(settings, timing);
   const transferMin = Math.max(0, Math.floor(settings.transferMinutes || 0));
   const enabledReturnCount = Object.values(settings.returnBefore ?? {}).filter((r) => r.enabled).length;
   const hasTimingSync = accessLevel === 'minimal' || accessLevel === 'limited' || accessLevel === 'full';
+
+  const commitCash = (rawStep: number) => {
+    setDraftCashStep(null);
+    const nextCash = sliderToCash(rawStep);
+    if (nextCash !== settings.maxCashPerTrip) {
+      onChange({ maxCashPerTrip: nextCash });
+    }
+  };
+
+  const commitEnergy = (raw: number) => {
+    setDraftEnergy(null);
+    const nextVal = raw > energyCap ? null : raw;
+    if (nextVal !== settings.wasteEnergyLimit) {
+      onChange({ wasteEnergyLimit: nextVal });
+    }
+  };
+
+  const commitNerve = (raw: number) => {
+    setDraftNerve(null);
+    const nextVal = raw > nerveCap ? null : raw;
+    if (nextVal !== settings.wasteNerveLimit) {
+      onChange({ wasteNerveLimit: nextVal });
+    }
+  };
 
   const allowedCountries = COUNTRIES.filter((c) => {
     const rt = getOneWayFlightMinutes(c.code, settings.travelMethod, settings.mailingBook) * 2 + transferMin;
@@ -319,8 +360,11 @@ export const SettingsPanel = memo(function SettingsPanel({
           <div>
             <div className="mb-1.5 flex items-center justify-between text-[12px]">
               <span className="text-[#7c8596]">Max. cash per trip</span>
-              <span className="font-mono-num font-medium text-[#eceef2]">
-                {settings.maxCashPerTrip === null ? '∞' : formatMoney(settings.maxCashPerTrip)}
+              <span className="font-mono-num flex items-center gap-1.5 font-medium text-[#eceef2]">
+                {draftCashStep !== null && (
+                  <span className="font-sans text-[10px] font-normal text-[#7c8596]">release to apply</span>
+                )}
+                <span>{displayedMaxCash === null ? '∞' : formatMoney(displayedMaxCash)}</span>
               </span>
             </div>
             <input
@@ -330,13 +374,46 @@ export const SettingsPanel = memo(function SettingsPanel({
               max={MAX_CASH_STEPS}
               step={1}
               value={cashSliderVal}
-              onChange={(e) => onChange({ maxCashPerTrip: sliderToCash(Number(e.target.value)) })}
+              onChange={(e) => setDraftCashStep(Number(e.target.value))}
+              onPointerUp={(e) => commitCash(Number(e.currentTarget.value))}
+              onPointerCancel={(e) => commitCash(Number(e.currentTarget.value))}
+              onTouchEnd={(e) => commitCash(Number(e.currentTarget.value))}
+              onMouseUp={(e) => commitCash(Number(e.currentTarget.value))}
+              onKeyUp={(e) => commitCash(Number(e.currentTarget.value))}
+              onBlur={(e) => {
+                if (draftCashStep !== null) commitCash(Number(e.currentTarget.value));
+              }}
               className="tt-slider w-full"
             />
-            <div className="mt-1 flex justify-between text-[11px] text-[#555d6e]">
-              <span>$100K</span>
-              <span>$10M</span>
-              <span>∞</span>
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {(
+                [
+                  [100_000, '$100K'],
+                  [1_000_000, '$1M'],
+                  [5_000_000, '$5M'],
+                  [25_000_000, '$25M'],
+                  [null, '∞'],
+                ] as Array<[number | null, string]>
+              ).map(([val, label]) => {
+                const active = displayedMaxCash === val;
+                return (
+                  <button
+                    key={label}
+                    type="button"
+                    onClick={() => {
+                      setDraftCashStep(null);
+                      if (settings.maxCashPerTrip !== val) onChange({ maxCashPerTrip: val });
+                    }}
+                    className={`font-mono-num flex-1 rounded border px-1.5 py-1 text-[11px] transition ${
+                      active
+                        ? 'border-[#eceef2] bg-[#eceef2] font-semibold text-[#0b0c0e]'
+                        : 'border-[#20242c] bg-[#16191f] text-[#9aa3b2] hover:border-[#3d4452] hover:text-[#eceef2]'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
             </div>
           </div>
         </div>
@@ -722,7 +799,7 @@ export const SettingsPanel = memo(function SettingsPanel({
                   <div className="mb-1.5 flex items-center gap-1 text-[12px] text-[#9aa3b2]">
                     <Zap className="h-3.5 w-3.5 text-[#4ade80]" />
                     <span className="font-mono-num">
-                      {settings.wasteEnergyLimit === null ? 'Any E' : `Waste ${settings.wasteEnergyLimit} E`}
+                      {displayedEnergy === null ? 'Any E' : `Waste ${displayedEnergy} E`}
                     </span>
                   </div>
                   <input
@@ -731,10 +808,15 @@ export const SettingsPanel = memo(function SettingsPanel({
                     min={0}
                     max={energyCap + 1}
                     step={1}
-                    value={settings.wasteEnergyLimit === null ? energyCap + 1 : Math.min(energyCap, settings.wasteEnergyLimit)}
-                    onChange={(e) => {
-                      const v = Number(e.target.value);
-                      onChange({ wasteEnergyLimit: v > energyCap ? null : v });
+                    value={draftEnergy ?? (settings.wasteEnergyLimit === null ? energyCap + 1 : Math.min(energyCap, settings.wasteEnergyLimit))}
+                    onChange={(e) => setDraftEnergy(Number(e.target.value))}
+                    onPointerUp={(e) => commitEnergy(Number(e.currentTarget.value))}
+                    onPointerCancel={(e) => commitEnergy(Number(e.currentTarget.value))}
+                    onTouchEnd={(e) => commitEnergy(Number(e.currentTarget.value))}
+                    onMouseUp={(e) => commitEnergy(Number(e.currentTarget.value))}
+                    onKeyUp={(e) => commitEnergy(Number(e.currentTarget.value))}
+                    onBlur={(e) => {
+                      if (draftEnergy !== null) commitEnergy(Number(e.currentTarget.value));
                     }}
                     className="tt-slider w-full"
                   />
@@ -743,7 +825,7 @@ export const SettingsPanel = memo(function SettingsPanel({
                   <div className="mb-1.5 flex items-center gap-1 text-[12px] text-[#9aa3b2]">
                     <Flame className="h-3.5 w-3.5 text-[#fb923c]" />
                     <span className="font-mono-num">
-                      {settings.wasteNerveLimit === null ? 'Any N' : `Waste ${settings.wasteNerveLimit} N`}
+                      {displayedNerve === null ? 'Any N' : `Waste ${displayedNerve} N`}
                     </span>
                   </div>
                   <input
@@ -752,10 +834,15 @@ export const SettingsPanel = memo(function SettingsPanel({
                     min={0}
                     max={nerveCap + 1}
                     step={1}
-                    value={settings.wasteNerveLimit === null ? nerveCap + 1 : Math.min(nerveCap, settings.wasteNerveLimit)}
-                    onChange={(e) => {
-                      const v = Number(e.target.value);
-                      onChange({ wasteNerveLimit: v > nerveCap ? null : v });
+                    value={draftNerve ?? (settings.wasteNerveLimit === null ? nerveCap + 1 : Math.min(nerveCap, settings.wasteNerveLimit))}
+                    onChange={(e) => setDraftNerve(Number(e.target.value))}
+                    onPointerUp={(e) => commitNerve(Number(e.currentTarget.value))}
+                    onPointerCancel={(e) => commitNerve(Number(e.currentTarget.value))}
+                    onTouchEnd={(e) => commitNerve(Number(e.currentTarget.value))}
+                    onMouseUp={(e) => commitNerve(Number(e.currentTarget.value))}
+                    onKeyUp={(e) => commitNerve(Number(e.currentTarget.value))}
+                    onBlur={(e) => {
+                      if (draftNerve !== null) commitNerve(Number(e.currentTarget.value));
                     }}
                     className="tt-slider w-full"
                   />
