@@ -12,9 +12,10 @@ export async function GET() {
       },
     });
   } catch (err) {
+    console.error('[api/market] failed:', err instanceof Error ? err.message.slice(0, 200) : 'unknown');
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : 'Failed to load market feed' },
-      { status: 500 },
+      { error: 'Market feed temporarily unavailable.' },
+      { status: 500, headers: { 'Cache-Control': 'no-store' } },
     );
   }
 }

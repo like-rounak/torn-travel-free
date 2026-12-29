@@ -73,6 +73,19 @@ describe('settings codec', () => {
 
     const stripped = decodeSettingsCode(JSON.stringify({ capacity: 18, cashOnHand: 123, evil: 'x' }));
     expect(stripped).toEqual({ capacity: 18 });
+    const hardened = decodeSettingsCode(
+      '{"capacity":999,"travelMethod":"teleport","__proto__":{"polluted":true},"enabledCountries":["swi","zzz"],"blacklistedOutboundItemIds":[206,-5,"bad"],"enabledCategories":{"plushie":false,"drug":"nope"},"returnBefore":{"drug":{"enabled":true,"leewayMinutes":999}},"priceOverrides":{"206":{"cost":100,"sellPrice":-5},"__proto__":{"cost":1}}}',
+    );
+    expect(hardened.capacity).toBe(100);
+    expect(hardened.travelMethod).toBeUndefined();
+    expect(hardened.enabledCountries).toEqual(['swi']);
+    expect(hardened.blacklistedOutboundItemIds).toEqual([206]);
+    expect(hardened.enabledCategories?.plushie).toBe(false);
+    expect(hardened.enabledCategories?.drug).toBe(true);
+    expect(hardened.returnBefore?.drug).toEqual({ enabled: true, leewayMinutes: 180 });
+    expect(hardened.priceOverrides).toEqual({ 206: { cost: 100 } });
+    expect(({} as { polluted?: boolean }).polluted).toBeUndefined();
+    expect(() => decodeSettingsCode('x'.repeat(17_000))).toThrow(/too large/);
     expect(() => decodeSettingsCode('   ')).toThrow();
     expect(() => decodeSettingsCode('[]')).toThrow();
   });
@@ -171,6 +184,8 @@ describe('market-feed & /api/market route', () => {
     vi.spyOn(marketMod, 'loadMarketFeed').mockRejectedValueOnce(new Error('DB offline'));
     const errRes = await getMarketRoute();
     expect(errRes.status).toBe(500);
+    expect(errRes.headers.get('Cache-Control')).toBe('no-store');
+    expect(await errRes.json()).toEqual({ error: 'Market feed temporarily unavailable.' });
 
     // Mock minimal localStorage + window for web telemetry helpers in node env
     const store = new Map<string, string>();
