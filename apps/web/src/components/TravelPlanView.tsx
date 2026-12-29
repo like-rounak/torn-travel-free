@@ -183,9 +183,11 @@ function SegmentSawtoothSvg({
 function PredictionTimeline({
   plan,
   settings,
+  hasActiveFlight,
 }: {
   plan: TravelPlanResult;
   settings: PlannerSettings;
+  hasActiveFlight: boolean;
 }) {
   const startMs = Date.parse(plan.windowStartIso);
   const totalMin = Math.max(1, plan.totalWindowMinutes);
@@ -219,7 +221,17 @@ function PredictionTimeline({
 
           {/* Horizontal blue rail */}
           <div className="absolute right-0 bottom-4 left-0 h-[2px] bg-[#2a3954]" />
-          <div className="absolute bottom-[13px] left-0 h-2 w-2 rounded-full border border-[#4ade80] bg-[#0c0e11]" />
+          {hasActiveFlight ? (
+            <span
+              title="Currently in flight"
+              aria-label="In flight"
+              className="absolute bottom-[6px] -left-2.5 flex h-5 w-5 items-center justify-center rounded-full border border-[#3b82f6]/80 bg-[#162032] text-[#93c5fd]"
+            >
+              <Plane className="h-3 w-3" />
+            </span>
+          ) : (
+            <div className="absolute bottom-[13px] left-0 h-2 w-2 rounded-full border border-[#4ade80] bg-[#0c0e11]" />
+          )}
           <div className="absolute right-0 bottom-[13px] h-2 w-2 rounded-full border border-[#f87171] bg-[#0c0e11]" />
 
           {/* Player Cooldown / Bar / OC / War Indicators (always visible when available; dimmed if info-only) */}
@@ -521,15 +533,6 @@ export const TravelPlanView = memo(function TravelPlanView({
             <h1 className="text-[16px] font-semibold tracking-tight text-[#eceef2]">
               Optimal Travel Plan
             </h1>
-            {hasActiveFlight && (
-              <span
-                title="Currently in flight"
-                aria-label="In flight"
-                className="inline-flex h-5 w-5 items-center justify-center rounded-full border border-[#3b82f6]/40 bg-[#162032] text-[#93c5fd]"
-              >
-                <Plane className="h-3 w-3" />
-              </span>
-            )}
             {betaMode && (
               <span className="rounded bg-[#fbbf24]/15 px-1.5 py-0.5 text-[10px] font-semibold text-[#fbbf24]">
                 BETA · 2-way
@@ -655,7 +658,7 @@ export const TravelPlanView = memo(function TravelPlanView({
 
       {/* Inspired Stock Prediction Timeline */}
       {plan.trips.length > 0 && (settings.showStockPrediction || settings.showAlternativeItem) && (
-        <PredictionTimeline plan={plan} settings={settings} />
+        <PredictionTimeline plan={plan} settings={settings} hasActiveFlight={hasActiveFlight} />
       )}
 
       {/* Trip Ledger (mobile cards + desktop table) */}

@@ -6,7 +6,9 @@ import {
   formatDurationShort,
   formatFlightHHMM,
   formatMoney,
+  resolveTimeOnlyWindow,
   toLocalDateTimeInput,
+  toLocalTimeInput,
 } from '@/lib/format';
 import { decodeSettingsCode, encodeSettingsCode } from '@/lib/settings-codec';
 import { TornApiError, fetchTornUserSnapshotClient, maskApiKey } from '@/lib/torn-client';
@@ -40,6 +42,17 @@ describe('web lib format helpers', () => {
     expect(formatClock('invalid', 'tct', '24h')).toBe('—');
     expect(toLocalDateTimeInput('2026-12-29T10:00:00Z', now)).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/);
     expect(toLocalDateTimeInput('invalid', now)).toBe('');
+    expect(toLocalTimeInput('2026-12-29T10:00:00Z', now)).toMatch(/^\d{2}:\d{2}$/);
+    expect(toLocalTimeInput('invalid', now)).toBe('');
+
+    const sameDay = resolveTimeOnlyWindow('08:00', '16:30', now);
+    expect(sameDay?.isOvernight).toBe(false);
+    expect(Date.parse(sameDay!.endTimeIso) - Date.parse(sameDay!.startTimeIso)).toBe(8.5 * 3600_000);
+
+    const overnight = resolveTimeOnlyWindow('22:00', '06:00', now);
+    expect(overnight?.isOvernight).toBe(true);
+    expect(Date.parse(overnight!.endTimeIso) - Date.parse(overnight!.startTimeIso)).toBe(8 * 3600_000);
+    expect(resolveTimeOnlyWindow('25:00', '06:00', now)).toBeNull();
   });
 });
 

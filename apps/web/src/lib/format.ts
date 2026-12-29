@@ -65,3 +65,43 @@ export function toLocalDateTimeInput(iso: string | null | undefined, fallbackMs:
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
+
+export function toLocalTimeInput(iso: string | null | undefined, fallbackMs: number): string {
+  const d = iso ? new Date(iso) : new Date(fallbackMs);
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/**
+ * Resolves a time-only window (`HH:mm` → `HH:mm`) anchored to `baseMs`'s local date.
+ * Automatically rolls `end` to the next day when `end <= start` (e.g. 22:00 → 06:00).
+ */
+export function resolveTimeOnlyWindow(
+  startHHMM: string,
+  endHHMM: string,
+  baseMs: number,
+): { startTimeIso: string; endTimeIso: string; isOvernight: boolean } | null {
+  const sm = /^(\d{2}):(\d{2})$/.exec(startHHMM);
+  const em = /^(\d{2}):(\d{2})$/.exec(endHHMM);
+  if (!sm || !em) return null;
+  const sh = Number(sm[1]);
+  const smin = Number(sm[2]);
+  const eh = Number(em[1]);
+  const emin = Number(em[2]);
+  if (sh > 23 || smin > 59 || eh > 23 || emin > 59) return null;
+
+  const base = new Date(baseMs);
+  const startDate = new Date(base.getFullYear(), base.getMonth(), base.getDate(), sh, smin, 0, 0);
+  const endDate = new Date(base.getFullYear(), base.getMonth(), base.getDate(), eh, emin, 0, 0);
+  let isOvernight = false;
+  if (endDate.getTime() <= startDate.getTime()) {
+    endDate.setDate(endDate.getDate() + 1);
+    isOvernight = true;
+  }
+  return {
+    startTimeIso: startDate.toISOString(),
+    endTimeIso: endDate.toISOString(),
+    isOvernight,
+  };
+}
