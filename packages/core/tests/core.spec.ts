@@ -462,12 +462,13 @@ describe('planner algorithms & forecasting', () => {
         catalog_updated_at: new Date(NOW).toISOString(),
       },
     ];
-    const byCountry = buildOutboundByCountry(catalog, DEFAULT_PLANNER_SETTINGS);
-    const leg = solveCountryOutbound(byCountry.get('uni') ?? [], { ...DEFAULT_PLANNER_SETTINGS, capacity: 10 }, 'best_bulk', null, true, 3);
+    const nonCitySettings = { ...DEFAULT_PLANNER_SETTINGS, outboundCityOnly: false, outboundIncludeWeapons: true };
+    const byCountry = buildOutboundByCountry(catalog, nonCitySettings);
+    const leg = solveCountryOutbound(byCountry.get('uni') ?? [], { ...nonCitySettings, capacity: 10 }, 'best_bulk', null, true, 3);
     expect(leg.cityQtyUsed).toBe(3);
     expect(leg.profit).toBe(3 * (900_000 - 800_000));
 
-    const emptyLeg = solveCountryOutbound([], DEFAULT_PLANNER_SETTINGS, 'market_price', null, true);
+    const emptyLeg = solveCountryOutbound([], nonCitySettings, 'market_price', null, true);
     expect(emptyLeg.noOutboundReason).toContain('Fly empty');
 
     // Cash-constrained outbound mixed-bag + all buy source modes + generateTwoWayPlan
@@ -495,10 +496,10 @@ describe('planner algorithms & forecasting', () => {
         catalog_updated_at: new Date(NOW).toISOString(),
       },
     ];
-    const twoWayByCountry = buildOutboundByCountry(twoWayCatalog, DEFAULT_PLANNER_SETTINGS);
+    const twoWayByCountry = buildOutboundByCountry(twoWayCatalog, nonCitySettings);
     const constrained = solveCountryOutbound(
       twoWayByCountry.get('uni') ?? [],
-      { ...DEFAULT_PLANNER_SETTINGS, capacity: 10, companySpecial: 'plushies' },
+      { ...nonCitySettings, capacity: 10, companySpecial: 'plushies' },
       'best_bulk',
       1_650_000,
       true,
@@ -508,16 +509,16 @@ describe('planner algorithms & forecasting', () => {
     expect(constrained.totalCost).toBeLessThanOrEqual(1_650_000);
 
     expect(
-      solveCountryOutbound(twoWayByCountry.get('uni') ?? [], DEFAULT_PLANNER_SETTINGS, 'bazaar_average', null, false).profit,
+      solveCountryOutbound(twoWayByCountry.get('uni') ?? [], nonCitySettings, 'bazaar_average', null, false).profit,
     ).toBeGreaterThan(0);
     expect(
-      solveCountryOutbound(twoWayByCountry.get('uni') ?? [], DEFAULT_PLANNER_SETTINGS, 'lowest_price', null, false).profit,
+      solveCountryOutbound(twoWayByCountry.get('uni') ?? [], nonCitySettings, 'lowest_price', null, false).profit,
     ).toBeGreaterThan(0);
     expect(
-      solveCountryOutbound(twoWayByCountry.get('uni') ?? [], DEFAULT_PLANNER_SETTINGS, 'city_buy', null, true, 2).cityQtyUsed,
+      solveCountryOutbound(twoWayByCountry.get('uni') ?? [], nonCitySettings, 'city_buy', null, true, 2).cityQtyUsed,
     ).toBe(2);
     expect(
-      solveCountryOutbound(twoWayByCountry.get('uni') ?? [], DEFAULT_PLANNER_SETTINGS, 'market_price', 1, true).noOutboundReason,
+      solveCountryOutbound(twoWayByCountry.get('uni') ?? [], nonCitySettings, 'market_price', 1, true).noOutboundReason,
     ).toContain('insufficient cash');
 
     const inboundUni = [
@@ -535,7 +536,7 @@ describe('planner algorithms & forecasting', () => {
     const twoWayPlan = computeTwoWayTradePlan(
       inboundUni,
       twoWayCatalog,
-      { ...DEFAULT_PLANNER_SETTINGS, capacity: 10, travelMethod: 'business', enabledCountries: ['uni'], autoShiftHours: 4 },
+      { ...nonCitySettings, capacity: 10, travelMethod: 'business', enabledCountries: ['uni'], autoShiftHours: 4 },
       NOW,
       { outboundBuySource: 'best_bulk', respectCityBuyCap: true },
     );
@@ -694,6 +695,7 @@ describe('outbound blacklist & fly-with-cash slider caps ($0 to ∞)', () => {
         maxCashPerTrip: 10_000_000,
         maxCarryFlightCash: 0,
         minStockOnLanding: 0,
+        outboundCityOnly: false,
       },
       NOW,
       { foreignCatalog: catalogWithXanax, outboundBuySource: 'best_bulk' },
@@ -715,6 +717,7 @@ describe('outbound blacklist & fly-with-cash slider caps ($0 to ∞)', () => {
         enabledCountries: ['swi'],
         maxCashPerTrip: null,
         maxCarryFlightCash: 0,
+        outboundCityOnly: false,
       },
       NOW,
     );
@@ -1065,21 +1068,27 @@ describe('outbound blacklist & fly-with-cash slider caps ($0 to ∞)', () => {
       lowest_price: 6_800,
     };
 
-    // 1. Without live listings: Axe capped strictly to 1x (flagged isUniqueEquip + !listingVerified); Grenade stays bulk 29x!
-    const fallback = solveCountryOutbound([axe], { ...DEFAULT_PLANNER_SETTINGS, capacity: 29 }, 'best_bulk', null, true);
+    const marketSettings = {
+      ...DEFAULT_PLANNER_SETTINGS,
+      capacity: 29,
+      outboundCityOnly: false,
+      outboundIncludeWeapons: true,
+    };
+    // 1. Without live listings: Axe capped strictly to 1x (flagged isUniqueEquip + !listingVerified); Grenade stays bulk 29x when on bazaar_average!
+    const fallback = solveCountryOutbound([axe], marketSettings, 'best_bulk', null, true);
     expect(fallback.items).toHaveLength(1);
     expect(fallback.items[0].qty).toBe(1);
     expect(fallback.items[0].isUniqueEquip).toBe(true);
     expect(fallback.items[0].listingVerified).toBe(false);
 
-    const tempBulk = solveCountryOutbound([grenade], { ...DEFAULT_PLANNER_SETTINGS, capacity: 29 }, 'best_bulk', null, true);
+    const tempBulk = solveCountryOutbound([grenade], marketSettings, 'bazaar_average', null, true);
     expect(tempBulk.items[0].qty).toBe(29);
     expect(tempBulk.items[0].isUniqueEquip).toBeUndefined();
 
     // 2. With live Item Market listings: picks ONLY the 2 profitable listings ($2,500 and $2,950), skipping $3,400 (loss)!
     const verified = solveCountryOutbound(
       [axe],
-      { ...DEFAULT_PLANNER_SETTINGS, capacity: 29 },
+      marketSettings,
       'best_bulk',
       null,
       true,
@@ -1102,7 +1111,7 @@ describe('outbound blacklist & fly-with-cash slider caps ($0 to ∞)', () => {
     // 3. Respects cash budget per individual unit price ($3,000 buys only the $2,500 Axe, not the $2,950 one)
     const tightCash = solveCountryOutbound(
       [axe],
-      { ...DEFAULT_PLANNER_SETTINGS, capacity: 29 },
+      marketSettings,
       'best_bulk',
       3_000,
       true,
@@ -1115,7 +1124,7 @@ describe('outbound blacklist & fly-with-cash slider caps ($0 to ∞)', () => {
     // 4. Zero profitable live listings -> skips item completely instead of trusting stale average!
     const noneProfitable = solveCountryOutbound(
       [axe],
-      { ...DEFAULT_PLANNER_SETTINGS, capacity: 29 },
+      marketSettings,
       'best_bulk',
       null,
       true,
@@ -1123,5 +1132,108 @@ describe('outbound blacklist & fly-with-cash slider caps ($0 to ∞)', () => {
       { 8: [{ price: 3_500, amount: 10 }] },
     );
     expect(noneProfitable.items).toHaveLength(0);
+  });
+
+  it('simulates Trench Coat 1x market equalization, outboundCityOnly (default ON) with live /v2/torn/cityshops, and outboundIncludeWeapons (default OFF)', () => {
+    const trenchCoat: ForeignSellCatalogItem = {
+      country_code: 'mex',
+      country_name: 'Mexico',
+      item_id: 107,
+      item_name: 'Trench Coat',
+      category: 'other',
+      shop_name: 'General Store',
+      is_black_market: false,
+      shop_buy_price: null,
+      static_sell_price: 375_000,
+      live_cost: null,
+      live_stock: null,
+      market_price: 372_318,
+      bazaar_average: 374_241,
+      lowest_price: 370_000,
+      city_buy_price: null,
+      city_buy_shop_name: null,
+      market_updated_at: null,
+      bazaar_updated_at: null,
+      catalog_updated_at: new Date(NOW).toISOString(),
+    };
+    const axe: ForeignSellCatalogItem = {
+      ...trenchCoat,
+      item_id: 8,
+      item_name: 'Axe',
+      shop_name: 'Arms Dealer',
+      static_sell_price: 3_150,
+      market_price: 2_600,
+    };
+
+    // 1. Default settings (outboundCityOnly=true, outboundIncludeWeapons=false):
+    //    No API key -> honest prompt asking for API key (Public), excludes Trench Coat market & Axe weapons!
+    expect(DEFAULT_PLANNER_SETTINGS.outboundCityOnly).toBe(true);
+    expect(DEFAULT_PLANNER_SETTINGS.outboundIncludeWeapons).toBe(false);
+    const noKeyCity = solveCountryOutbound([trenchCoat, axe], DEFAULT_PLANNER_SETTINGS, 'best_bulk', null, true);
+    expect(noKeyCity.items).toHaveLength(0);
+    expect(noKeyCity.noOutboundReason).toContain('(Public)');
+
+    // 2. With live City Shop stock: buys ONLY in-stock City Shop items capped to live stock & 100/d!
+    const withLiveCity = solveCountryOutbound(
+      [trenchCoat, axe],
+      { ...DEFAULT_PLANNER_SETTINGS, capacity: 29 },
+      'best_bulk',
+      null,
+      true,
+      100,
+      undefined,
+      { 107: { price: 350_000, inStock: 12, shopName: 'Bits n Bobs' } },
+    );
+    expect(withLiveCity.items).toHaveLength(1);
+    expect(withLiveCity.items[0].itemId).toBe(107);
+    expect(withLiveCity.items[0].qty).toBe(12);
+    expect(withLiveCity.items[0].cityStockVerified).toBe(true);
+    expect(withLiveCity.items[0].cityInStock).toBe(12);
+
+    // 3. Out-of-stock City Shop (inStock: 0) -> skipped!
+    const oosCity = solveCountryOutbound(
+      [trenchCoat],
+      { ...DEFAULT_PLANNER_SETTINGS, capacity: 29 },
+      'best_bulk',
+      null,
+      true,
+      100,
+      undefined,
+      { 107: { price: 350_000, inStock: 0, shopName: 'Bits n Bobs' } },
+    );
+    expect(oosCity.items).toHaveLength(0);
+    expect(oosCity.noOutboundReason).toContain('in stock');
+
+    // 4. City-only OFF + live market listings showing 1x @ $372K and 28x @ $375K -> returns qty 1 (NEVER 29x)!
+    const tcVerified = solveCountryOutbound(
+      [trenchCoat],
+      { ...DEFAULT_PLANNER_SETTINGS, capacity: 29, outboundCityOnly: false },
+      'best_bulk',
+      null,
+      true,
+      100,
+      { 107: [{ price: 372_000, amount: 1 }, { price: 375_000, amount: 28 }] },
+    );
+    expect(tcVerified.items).toHaveLength(1);
+    expect(tcVerified.items[0].qty).toBe(1);
+    expect(tcVerified.items[0].profit).toBe(3_000);
+    expect(tcVerified.items[0].listingVerified).toBe(true);
+
+    // 5. City-only OFF without live listings -> caps General Store market buy to 1x safely!
+    const tcUnverified = solveCountryOutbound(
+      [trenchCoat],
+      { ...DEFAULT_PLANNER_SETTINGS, capacity: 29, outboundCityOnly: false },
+      'best_bulk',
+      null,
+      true,
+    );
+    expect(tcUnverified.items[0].qty).toBe(1);
+    expect(tcUnverified.items[0].listingVerified).toBe(false);
+
+    // 6. outboundIncludeWeapons=false excludes Arms Dealer even when city-only is OFF; true includes it!
+    const filteredOut = buildOutboundByCountry([trenchCoat, axe], { ...DEFAULT_PLANNER_SETTINGS, outboundCityOnly: false });
+    expect(filteredOut.get('mex')?.map((i) => i.item_id)).toEqual([107]);
+    const includedIn = buildOutboundByCountry([trenchCoat, axe], { ...DEFAULT_PLANNER_SETTINGS, outboundCityOnly: false, outboundIncludeWeapons: true });
+    expect(includedIn.get('mex')?.map((i) => i.item_id)).toEqual([107, 8]);
   });
 });

@@ -100,6 +100,8 @@ export function decodeSettingsCode(input: string): Partial<PlannerSettings> {
       case 'rehabTrip':
       case 'showStockPrediction':
       case 'showAlternativeItem':
+      case 'outboundCityOnly':
+      case 'outboundIncludeWeapons':
         if (typeof v === 'boolean') safe[k] = v;
         break;
       case 'priceSource':

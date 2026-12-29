@@ -178,7 +178,7 @@ export function ApiKeyModal({
               <div className="flex items-center justify-between text-[#9aa3b2]">
                 <span>Wallet cash &amp; bag slots</span>
                 <span className={tierHasMoney ? 'text-[#4ade80]' : 'text-[#4c5463]'}>
-                  {tierHasMoney ? 'On' : 'Limited+'}
+                  {tierHasMoney ? 'On' : 'Limited access'}
                 </span>
               </div>
             </div>
