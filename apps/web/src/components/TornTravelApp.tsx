@@ -3,20 +3,29 @@
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Heart, Info, KeyRound, Plane, X } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Heart, Info, KeyRound, Plane, Search, X } from 'lucide-react';
 import {
   DEFAULT_PLANNER_SETTINGS,
-  generateTravelPlan,
+  decodeSettingsCode,
+  encodeSettingsCode,
   type CityShopLiveStock,
   type CurrentTravelState,
+  type DemandDowHourProfile,
   type DemandHourProfileMap,
   type ForeignSellCatalogItem,
   type MarketListing,
   type OutboundBuySource,
+  type PlannedTrip,
+  type PlannerOptions,
   type PlannerSettings,
+  type StockLiquidity,
   type TravelMarketItem,
   type UserTravelStatus,
 } from '@torn-travel/core';
+import { usePlannerWorker } from '@/hooks/use-planner-worker';
+import { CommandPalette, type CommandAction } from './CommandPalette';
+import { LandingCompanionCard } from './LandingCompanionCard';
+import { TripInspectorDrawer } from './TripInspectorDrawer';
 import {
   loadPendingTripIntent,
   maybeFlushTripOutcome,
@@ -50,6 +59,8 @@ const DonateModal = dynamic(
 
 const STORAGE_KEY = 'torntravel.settings.v2';
 const BETA_STORAGE_KEY = 'torntravel.beta.v1';
+const FEED_CACHE_KEY = 'torntravel.feedCache.v3';
+const FEED_ETAG_KEY = 'torntravel.feedEtag.v3';
 const AUTO_POLL_MS = 60_000;
 const CITY_SHOPS_TTL_MS = 60_000;
 const EQUIP_LISTINGS_TTL_MS = 180_000;
@@ -69,6 +80,7 @@ interface TornTravelAppProps {
   initialItems: TravelMarketItem[];
   initialForeignCatalog: ForeignSellCatalogItem[];
   initialDemandProfile?: DemandHourProfileMap | null;
+  initialDemandDowProfile?: DemandDowHourProfile | null;
   initialBctPrice: number;
   initialSource: 'supabase' | 'live-fallback';
   initialFetchedAtIso: string;
@@ -78,6 +90,7 @@ export function TornTravelApp({
   initialItems,
   initialForeignCatalog,
   initialDemandProfile = null,
+  initialDemandDowProfile = null,
   initialBctPrice,
   initialSource,
   initialFetchedAtIso,
@@ -85,6 +98,10 @@ export function TornTravelApp({
   const [items, setItems] = useState<TravelMarketItem[]>(initialItems);
   const [foreignCatalog, setForeignCatalog] = useState<ForeignSellCatalogItem[]>(initialForeignCatalog);
   const [demandProfile, setDemandProfile] = useState<DemandHourProfileMap | null>(initialDemandProfile);
+  const [demandDowProfile, setDemandDowProfile] = useState<DemandDowHourProfile | null>(initialDemandDowProfile);
+  const [liquidityFilter, setLiquidityFilter] = useState<'all' | StockLiquidity>('all');
+  const [selectedTrip, setSelectedTrip] = useState<PlannedTrip | null>(null);
+  const [showPalette, setShowPalette] = useState(false);
   const [betaEnabled, setBetaEnabled] = useState<boolean>(false);
   const [outboundBuySource, setOutboundBuySource] = useState<OutboundBuySource>('best_bulk');
   const [respectCityBuyCap, setRespectCityBuyCap] = useState<boolean>(true);
@@ -111,6 +128,7 @@ export function TornTravelApp({
   const [cityShopLiveStock, setCityShopLiveStock] = useState<CityShopLiveStock | undefined>(undefined);
 
   const lastFetchRef = useRef<number>(Date.parse(initialFetchedAtIso));
+  const feedEtagRef = useRef<string | null>(null);
   const cityShopsFetchedAtRef = useRef<number>(0);
   const listingsFetchedAtRef = useRef<number>(0);
   const pendingOutboundRefreshRef = useRef<boolean>(false);
@@ -229,7 +247,57 @@ export function TornTravelApp({
     } catch {
       // ignore
     }
-  }, [refreshTornProfile]);
+    try {
+      const savedEtag = localStorage.getItem(FEED_ETAG_KEY);
+      if (savedEtag) feedEtagRef.current = savedEtag;
+      // Only hydrate cached feed if SSR initialItems were empty/fallback
+      if (initialItems.length === 0) {
+        const cached = localStorage.getItem(FEED_CACHE_KEY);
+        if (cached) {
+          const parsed = JSON.parse(cached) as { items?: TravelMarketItem[]; foreignCatalog?: ForeignSellCatalogItem[]; bctPrice?: number };
+          if (Array.isArray(parsed.items) && parsed.items.length > 0) {
+            setItems(parsed.items);
+            if (parsed.foreignCatalog) setForeignCatalog(parsed.foreignCatalog);
+            if (parsed.bctPrice) setBctPrice(parsed.bctPrice);
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+    // Import shareable #tt3=... / #tt2=... settings hash (never contains API keys or wallet cash)
+    try {
+      const hash = window.location.hash;
+      const match = /^#(tt[23]=[A-Za-z0-9_-]+)$/.exec(hash);
+      if (match) {
+        const code = match[1].replace('=', ':');
+        const patch = decodeSettingsCode(code);
+        setSettings((prev) => ({
+          ...prev,
+          ...patch,
+          cashOnHand: null,
+          returnBefore: patch.returnBefore ? { ...prev.returnBefore, ...patch.returnBefore } : prev.returnBefore,
+          enabledCategories: patch.enabledCategories ? { ...prev.enabledCategories, ...patch.enabledCategories } : prev.enabledCategories,
+        }));
+        window.history.replaceState(null, '', window.location.pathname + window.location.search);
+        showToast('ok', 'Shared route settings loaded.');
+      }
+    } catch {
+      // ignore invalid hash
+    }
+  }, [initialItems.length, refreshTornProfile, showToast]);
+
+  // Ctrl+K / Cmd+K Command Palette shortcut
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setShowPalette((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   const toggleBeta = useCallback(() => {
     setBetaEnabled((prev) => {
@@ -246,12 +314,20 @@ export function TornTravelApp({
 
   const fetchMarket = useCallback(async () => {
     try {
-      const res = await fetch('/api/market', { cache: 'no-store' });
+      const headers: Record<string, string> = {};
+      if (feedEtagRef.current) headers['If-None-Match'] = feedEtagRef.current;
+      const res = await fetch('/api/market', { cache: 'no-store', headers });
+      if (res.status === 304) {
+        lastFetchRef.current = Date.now();
+        return;
+      }
       if (!res.ok) return;
+      const etag = res.headers.get('etag');
       const json = (await res.json()) as {
         items?: TravelMarketItem[];
         foreignCatalog?: ForeignSellCatalogItem[];
         demandHourProfile?: DemandHourProfileMap | null;
+        demandDowHourProfile?: DemandDowHourProfile | null;
         bctPrice?: number;
         source?: 'supabase' | 'live-fallback';
         fetchedAtIso?: string;
@@ -260,11 +336,24 @@ export function TornTravelApp({
         setItems(json.items);
         if (json.foreignCatalog) setForeignCatalog(json.foreignCatalog);
         if (json.demandHourProfile !== undefined) setDemandProfile(json.demandHourProfile);
+        if (json.demandDowHourProfile !== undefined) setDemandDowProfile(json.demandDowHourProfile);
         if (json.bctPrice) setBctPrice(json.bctPrice);
         if (json.source) setFeedSource(json.source);
         const ts = json.fetchedAtIso ?? new Date().toISOString();
         setFetchedAtIso(ts);
         lastFetchRef.current = Date.parse(ts);
+        if (etag) {
+          feedEtagRef.current = etag;
+          try {
+            localStorage.setItem(FEED_ETAG_KEY, etag);
+            localStorage.setItem(
+              FEED_CACHE_KEY,
+              JSON.stringify({ items: json.items, foreignCatalog: json.foreignCatalog ?? [], bctPrice: json.bctPrice }),
+            );
+          } catch {
+            // ignore quota errors
+          }
+        }
       }
     } catch {
       // quiet retry on next visible poll
@@ -591,33 +680,31 @@ export function TornTravelApp({
     [settings, betaEnabled, connected, user?.moneyOnHand],
   );
 
-  const plan = useMemo(
-    () =>
-      generateTravelPlan(items, effectiveSettings, minuteBucket, {
-        currentTravel: effectiveCurrentTravel,
-        bctPrice,
-        demandHourProfile: demandProfile,
-        timing: connected ? (user?.timing ?? null) : null,
-        ...(betaEnabled
-          ? {
-              foreignCatalog,
-              outboundBuySource,
-              respectCityBuyCap,
-              carriedBagItems: connected ? user?.bagItems : undefined,
-              marketListingsByItem:
-                connected && user?.currentTravel.status === 'in_torn' ? marketListingsByItem : undefined,
-              cityShopLiveStock:
-                connected && user?.currentTravel.status === 'in_torn' ? cityShopLiveStock : undefined,
-            }
-          : {}),
-      }),
+  const plannerOptions = useMemo<PlannerOptions>(
+    () => ({
+      currentTravel: effectiveCurrentTravel,
+      bctPrice,
+      demandHourProfile: demandProfile,
+      demandDowHourProfile: demandDowProfile,
+      timing: connected ? (user?.timing ?? null) : null,
+      ...(betaEnabled
+        ? {
+            foreignCatalog,
+            outboundBuySource,
+            respectCityBuyCap,
+            carriedBagItems: connected ? user?.bagItems : undefined,
+            marketListingsByItem:
+              connected && user?.currentTravel.status === 'in_torn' ? marketListingsByItem : undefined,
+            cityShopLiveStock:
+              connected && user?.currentTravel.status === 'in_torn' ? cityShopLiveStock : undefined,
+          }
+        : {}),
+    }),
     [
-      items,
-      effectiveSettings,
-      minuteBucket,
       effectiveCurrentTravel,
       bctPrice,
       demandProfile,
+      demandDowProfile,
       connected,
       user?.timing,
       user?.bagItems,
@@ -629,6 +716,28 @@ export function TornTravelApp({
       marketListingsByItem,
       cityShopLiveStock,
     ],
+  );
+
+  const { plan } = usePlannerWorker(items, effectiveSettings, minuteBucket, plannerOptions);
+
+  const commandActions = useMemo<CommandAction[]>(
+    () => [
+      { id: 'toggle-beta', label: `Switch BETA two-way ${betaEnabled ? 'OFF' : 'ON'}`, hint: 'Mode', run: toggleBeta },
+      {
+        id: 'copy-share',
+        label: 'Copy shareable #tt3 settings link',
+        hint: 'Zero keys',
+        run: () => {
+          const code = encodeSettingsCode(settings).replace(':', '=');
+          const url = `${window.location.origin}${window.location.pathname}#${code}`;
+          void navigator.clipboard.writeText(url).then(() => showToast('ok', 'Share link copied (no API key included).'));
+        },
+      },
+      { id: 'userscript', label: 'Open Userscript & Torn PDA installer', hint: '/userscript', href: '/userscript' },
+      { id: 'api-key', label: connected ? 'Manage Torn API key' : 'Connect Torn API key', hint: 'Local only', run: () => setShowKeyModal(true) },
+      { id: 'reset-bl', label: 'Reset item blacklists', run: () => updateSettings({ blacklistedItemIds: [], blacklistedOutboundItemIds: [] }) },
+    ],
+    [betaEnabled, toggleBeta, settings, showToast, connected, updateSettings],
   );
 
   // Record pending local trip intent when airborne or just landed abroad (diffed on return flight)
@@ -718,6 +827,16 @@ export function TornTravelApp({
             />
             <button
               type="button"
+              onClick={() => setShowPalette(true)}
+              title="Quick commands (Ctrl+K)"
+              aria-label="Open quick command palette"
+              className="hidden items-center gap-1 rounded border border-[#20242c] bg-[#111317] px-2 py-1.5 text-[11px] text-[#7c8596] transition hover:border-[#3d4452] hover:text-[#eceef2] sm:flex"
+            >
+              <Search className="h-3.5 w-3.5" />
+              <span className="font-mono-num">⌘K</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setShowDonateModal(true)}
               aria-label="Donate to support torn.travel"
               title="Send Xanax or any item to Lithium69 [3815420]"
@@ -802,6 +921,10 @@ export function TornTravelApp({
           </div>
         )}
 
+        {plan.trips[0]?.isCurrentTrip && (
+          <LandingCompanionCard trip={plan.trips[0]} arrivesAtIso={effectiveCurrentTravel?.arrivesAtIso} />
+        )}
+
         <TravelPlanView
           plan={plan}
           settings={effectiveSettings}
@@ -809,6 +932,9 @@ export function TornTravelApp({
           betaMode={betaEnabled}
           outboundBuySource={outboundBuySource}
           respectCityBuyCap={respectCityBuyCap}
+          liquidityFilter={liquidityFilter}
+          onLiquidityFilterChange={setLiquidityFilter}
+          onSelectTrip={setSelectedTrip}
           onOutboundSourceChange={setOutboundBuySource}
           onOutboundLinkClick={() => {
             pendingOutboundRefreshRef.current = true;
@@ -890,6 +1016,20 @@ export function TornTravelApp({
       )}
 
       {showDonateModal && <DonateModal onClose={() => setShowDonateModal(false)} />}
+
+      {selectedTrip && (
+        <TripInspectorDrawer
+          trip={selectedTrip}
+          settings={effectiveSettings}
+          eventNotice={plan.eventNotice}
+          betaMode={betaEnabled}
+          onBlacklist={handleBlacklist}
+          onBlacklistOutbound={handleBlacklistOutbound}
+          onClose={() => setSelectedTrip(null)}
+        />
+      )}
+
+      <CommandPalette open={showPalette} actions={commandActions} onClose={() => setShowPalette(false)} />
 
       {showKeyModal && (
         <ApiKeyModal

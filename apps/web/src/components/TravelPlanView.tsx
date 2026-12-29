@@ -48,11 +48,14 @@ import {
   CATEGORY_DOT,
   CATEGORY_TEXT,
   COUNTRY_RING_COLOR,
+  HONEST_DOT_HEX,
+  LIQUIDITY_BADGE,
   SHORT_BUY_SRC,
   SRC_BADGE,
   cashGradeClass,
   stockColor,
 } from '@/lib/ui-tokens';
+import type { StockLiquidity } from '@torn-travel/core';
 import { CountryFlag } from './CountryFlag';
 
 function tornBuyUrl(itemId: number, itemName: string, buySource: OutboundBuySource): string {
@@ -77,6 +80,9 @@ interface TravelPlanViewProps {
   betaMode?: boolean;
   outboundBuySource?: OutboundBuySource;
   respectCityBuyCap?: boolean;
+  liquidityFilter?: 'all' | StockLiquidity;
+  onLiquidityFilterChange?: (next: 'all' | StockLiquidity) => void;
+  onSelectTrip?: (trip: PlannedTrip) => void;
   onOutboundSourceChange?: (src: OutboundBuySource) => void;
   onOutboundLinkClick?: () => void;
   onToggleCityCap?: () => void;
@@ -114,6 +120,7 @@ function SegmentSawtoothSvg({
   landOffsetMin,
   landStock,
   status,
+  dotColorOverride,
   height = 48,
 }: {
   series: StockForecastPoint[];
@@ -122,6 +129,7 @@ function SegmentSawtoothSvg({
   landOffsetMin: number;
   landStock: number | null | undefined;
   status: EvaluatedMarketItem['stockStatus'] | undefined;
+  dotColorOverride?: string;
   height?: number;
 }) {
   if (series.length < 2 || segEndMin <= segStartMin) return null;
@@ -165,7 +173,7 @@ function SegmentSawtoothSvg({
   const poly = pts.map((p) => `${p.x.toFixed(2)},${p.y.toFixed(1)}`).join(' ');
   const landX = xOf(landOffsetMin);
   const landY = yOf(landStock ?? 0);
-  const dotColor = stockColor(status, landStock);
+  const dotColor = dotColorOverride ?? stockColor(status, landStock);
 
   return (
     <div className="relative w-full" style={{ height }}>
@@ -190,10 +198,12 @@ const PredictionTimeline = memo(function PredictionTimeline({
   plan,
   settings,
   hasActiveFlight,
+  onSelectTrip,
 }: {
   plan: TravelPlanResult;
   settings: PlannerSettings;
   hasActiveFlight: boolean;
+  onSelectTrip?: (trip: PlannedTrip) => void;
 }) {
   const startMs = Date.parse(plan.windowStartIso);
   const totalMin = Math.max(1, plan.totalWindowMinutes);
@@ -325,15 +335,18 @@ const PredictionTimeline = memo(function PredictionTimeline({
                     className="absolute bottom-[13px] h-2 w-2 -translate-x-1/2 rounded-full border border-[#7c8596] bg-[#0c0e11]"
                   />
                 )}
-                {/* Perfect circular country flag badge with country-matched border */}
-                <div
+                {/* Perfect circular country flag badge with country-matched border (click to inspect) */}
+                <button
+                  type="button"
+                  onClick={() => onSelectTrip?.(trip)}
                   style={{ left: pctOf(land) }}
                   suppressHydrationWarning
-                  title={`#${trip.tripNumber} ${trip.countryName} · lands ${formatClock(trip.landAbroadAt ?? trip.departAt, settings.timeDisplay, settings.clockFormat)}`}
-                  className={`absolute bottom-[3px] flex h-7 w-7 -translate-x-1/2 items-center justify-center overflow-hidden rounded-full border-2 bg-[#111317] ${ringCls}`}
+                  aria-label={`Inspect trip ${trip.tripNumber} ${trip.countryName}`}
+                  title={`#${trip.tripNumber} ${trip.countryName} · lands ${formatClock(trip.landAbroadAt ?? trip.departAt, settings.timeDisplay, settings.clockFormat)} — click for details`}
+                  className={`absolute bottom-[3px] flex h-7 w-7 -translate-x-1/2 items-center justify-center overflow-hidden rounded-full border-2 bg-[#111317] transition hover:scale-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#3b82f6] ${ringCls}`}
                 >
                   <CountryFlag code={trip.countryCode} variant="circle" />
-                </div>
+                </button>
               </div>
             );
           })}
@@ -346,7 +359,9 @@ const PredictionTimeline = memo(function PredictionTimeline({
             const segEnd = Math.max(segStart + 1, Math.min(totalMin, ret));
             const widthPct = ((segEnd - segStart) / totalMin) * 100;
             const leftPct = (segStart / totalMin) * 100;
-            const primaryColor = stockColor(trip.predictedStockStatus, trip.predictedStockOnLanding);
+            const primaryColor = trip.stockDotColor
+              ? HONEST_DOT_HEX[trip.stockDotColor]
+              : stockColor(trip.predictedStockStatus, trip.predictedStockOnLanding);
             const primaryId = trip.primaryItemId ?? trip.items[0]?.itemId;
 
             return (
@@ -366,7 +381,10 @@ const PredictionTimeline = memo(function PredictionTimeline({
                     +{formatMoney(trip.profit)}
                   </div>
                   <div className="font-mono-num flex items-center gap-1 text-[10px] text-[#7c8596]">
-                    <span className={`h-1.5 w-1.5 rounded-full ${trip.isLiveSnapshot ? 'bg-[#38bdf8]' : 'bg-[#4ade80]'}`} />
+                    <span
+                      className="h-1.5 w-1.5 rounded-full"
+                      style={{ backgroundColor: trip.isLiveSnapshot ? '#38bdf8' : primaryColor }}
+                    />
                     <span>
                       {trip.isLiveSnapshot
                         ? 'live'
@@ -391,6 +409,7 @@ const PredictionTimeline = memo(function PredictionTimeline({
                       landOffsetMin={land}
                       landStock={trip.predictedStockOnLanding}
                       status={trip.predictedStockStatus}
+                      dotColorOverride={primaryColor}
                       height={48}
                     />
                   </div>
@@ -455,6 +474,9 @@ export const TravelPlanView = memo(function TravelPlanView({
   betaMode = false,
   outboundBuySource = 'best_bulk',
   respectCityBuyCap = true,
+  liquidityFilter = 'all',
+  onLiquidityFilterChange,
+  onSelectTrip,
   onOutboundSourceChange,
   onOutboundLinkClick,
   onToggleCityCap,
@@ -463,6 +485,10 @@ export const TravelPlanView = memo(function TravelPlanView({
   onBlacklistOutbound,
 }: TravelPlanViewProps) {
   const [copied, setCopied] = useState(false);
+  const displayedTrips =
+    liquidityFilter === 'all'
+      ? plan.trips
+      : plan.trips.filter((t) => !t.primaryLiquidity || t.primaryLiquidity === liquidityFilter);
 
   const copyPlan = async () => {
     const lines = [
@@ -702,22 +728,55 @@ export const TravelPlanView = memo(function TravelPlanView({
       </div>
 
       {/* Inspired Stock Prediction Timeline */}
+      {plan.eventNotice && (
+        <div className="flex flex-wrap items-center gap-2 border-b border-[#2a2315] bg-[#16120b] px-5 py-2 text-[12px] text-[#fcd34d]">
+          <span className="rounded bg-[#fbbf24]/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-[#fbbf24]">
+            {plan.eventNotice.name}
+          </span>
+          <span>{plan.eventNotice.note}</span>
+        </div>
+      )}
+
+      {onLiquidityFilterChange && plan.trips.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 border-b border-[#1c2027] bg-[#0e1014] px-5 py-2 text-[11px]">
+          <span className="mr-1 text-[#677080]">Liquidity:</span>
+          {(['all', 'instant', 'fast', 'moderate'] as const).map((lv) => (
+            <button
+              key={lv}
+              type="button"
+              onClick={() => onLiquidityFilterChange(lv)}
+              className={`rounded-full border px-2 py-0.5 capitalize transition ${
+                liquidityFilter === lv
+                  ? 'border-[#3b82f6]/60 bg-[#3b82f6]/15 text-[#93c5fd]'
+                  : 'border-[#232730] bg-[#14171d] text-[#7c8596] hover:text-[#eceef2]'
+              }`}
+            >
+              {lv}
+            </button>
+          ))}
+        </div>
+      )}
+
       {plan.trips.length > 0 && (settings.showStockPrediction || settings.showAlternativeItem) && (
-        <PredictionTimeline plan={plan} settings={settings} hasActiveFlight={hasActiveFlight} />
+        <PredictionTimeline plan={plan} settings={settings} hasActiveFlight={hasActiveFlight} onSelectTrip={onSelectTrip} />
       )}
 
       {/* Trip Ledger (mobile cards + desktop table) */}
-      {plan.trips.length === 0 ? (
+      {displayedTrips.length === 0 ? (
         <div className="px-5 py-12 text-center text-[13px] text-[#7c8596]">
           No profitable trips fit this window, energy/nerve cap, cash limit, or filter set. Try lowering Min. stock on landing, widening E/N waste, raising Fly with cash, or toggling abroad stock.
         </div>
       ) : (
         <>
           <div className="divide-y divide-[#1a1d24] md:hidden">
-            {plan.trips.map((trip) => (
+            {displayedTrips.map((trip) => (
               <div
                 key={trip.tripNumber}
-                className={`px-4 py-3.5 ${trip.isCurrentTrip ? 'bg-[#3b82f6]/[0.05]' : ''}`}
+                onClick={(e) => {
+                  if ((e.target as HTMLElement).closest('a,button')) return;
+                  onSelectTrip?.(trip);
+                }}
+                className={`cursor-pointer px-4 py-3.5 transition hover:bg-[#16191f]/50 ${trip.isCurrentTrip ? 'bg-[#3b82f6]/[0.05]' : ''}`}
               >
                 <div className="mb-1.5 flex items-start justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -945,10 +1004,14 @@ export const TravelPlanView = memo(function TravelPlanView({
                 </tr>
               </thead>
             <tbody className="divide-y divide-[#1a1d24]">
-              {plan.trips.map((trip) => (
+              {displayedTrips.map((trip) => (
                 <tr
                   key={trip.tripNumber}
-                  className={`group transition hover:bg-[#16191f]/70 ${
+                  onClick={(e) => {
+                    if ((e.target as HTMLElement).closest('a,button')) return;
+                    onSelectTrip?.(trip);
+                  }}
+                  className={`group cursor-pointer transition hover:bg-[#16191f]/70 ${
                     trip.isCurrentTrip ? 'bg-[#3b82f6]/[0.05]' : ''
                   }`}
                 >
@@ -985,6 +1048,23 @@ export const TravelPlanView = memo(function TravelPlanView({
                       {trip.isOneWayEnd && (
                         <span className="rounded bg-[#232730] px-1.5 py-0.5 text-[11px] text-[#9aa3b2]">
                           1-way
+                        </span>
+                      )}
+                      {trip.primaryLiquidity && (
+                        <span className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${LIQUIDITY_BADGE[trip.primaryLiquidity].cls}`}>
+                          {LIQUIDITY_BADGE[trip.primaryLiquidity].label}
+                        </span>
+                      )}
+                      {(trip.mugRiskLevel === 'high' || trip.mugRiskLevel === 'elevated') && (
+                        <span
+                          title={trip.mugRiskNote ?? 'Mug risk — carry less or buy within 15s'}
+                          className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                            trip.mugRiskLevel === 'high'
+                              ? 'bg-[#f87171]/15 text-[#fca5a5]'
+                              : 'bg-[#fbbf24]/15 text-[#fcd34d]'
+                          }`}
+                        >
+                          {trip.mugRiskLevel === 'high' ? 'Mug risk' : '>$1M'}
                         </span>
                       )}
                       {trip.tripNumber === 1 && !trip.isCurrentTrip && (

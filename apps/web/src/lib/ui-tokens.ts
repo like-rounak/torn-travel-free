@@ -4,7 +4,22 @@ import type {
   ItemCategory,
   OutboundBuySource,
   ResolvedPriceSource,
+  StockDotColor,
+  StockLiquidity,
 } from '@torn-travel/core';
+
+export const HONEST_DOT_HEX: Record<StockDotColor, string> = {
+  green: '#4ade80',
+  amber: '#fbbf24',
+  red: '#f87171',
+};
+
+export const LIQUIDITY_BADGE: Record<StockLiquidity, { label: string; cls: string }> = {
+  instant: { label: 'Instant', cls: 'border-[#1f3328] bg-[#101c16] text-[#86efac]' },
+  fast: { label: 'Fast', cls: 'border-[#1e3148] bg-[#101824] text-[#93c5fd]' },
+  moderate: { label: 'Moderate', cls: 'border-[#3d3320] bg-[#1a150b] text-[#fcd34d]' },
+  illiquid: { label: 'Slow', cls: 'border-[#4a2020] bg-[#1a0f0f] text-[#fca5a5]' },
+};
 
 export const COUNTRY_RING_COLOR: Record<CountryCode, string> = {
   mex: 'border-[#008f5a]',
