@@ -490,17 +490,22 @@ export const TravelPlanView = memo(function TravelPlanView({
       'NetProfit',
       'ROI%',
     ];
+    const csvCell = (val: string | number): string => {
+      const s = String(val);
+      const neutralized = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+      return `"${neutralized.replace(/"/g, '""')}"`;
+    };
     const rows = plan.trips.map((t) => [
       t.tripNumber,
       t.currentPhase ?? (t.isRehab ? 'rehab' : t.isOneWayEnd ? 'final_one_way' : 'round_trip'),
-      t.countryName,
+      csvCell(t.countryName),
       ...(betaMode
         ? [
-            `"${(t.outboundItems ?? []).map((i) => `${i.qty}x ${i.itemName}`).join(' + ').replace(/"/g, '""')}"`,
+            csvCell((t.outboundItems ?? []).map((i) => `${i.qty}x ${i.itemName}`).join(' + ')),
             t.outboundProfit ?? 0,
           ]
         : []),
-      `"${t.items.map((i) => `${i.qty}x ${i.itemName}`).join(' + ').replace(/"/g, '""')}"`,
+      csvCell(t.items.map((i) => `${i.qty}x ${i.itemName}`).join(' + ')),
       t.totalQty,
       t.waitMinutes ?? 0,
       t.departAt,
@@ -858,7 +863,7 @@ export const TravelPlanView = memo(function TravelPlanView({
                     <a
                       href="https://www.torn.com/page.php?sid=travel"
                       target="_blank"
-                      rel="noreferrer"
+                      rel="noreferrer noopener"
                       onClick={() => trackEvent('travel_link_click', 'mobile')}
                       className="inline-flex items-center gap-1 text-[11px] text-[#93c5fd] hover:underline"
                     >
@@ -948,7 +953,7 @@ export const TravelPlanView = memo(function TravelPlanView({
                         <a
                           href="https://www.torn.com/page.php?sid=travel"
                           target="_blank"
-                          rel="noreferrer"
+                          rel="noreferrer noopener"
                           onClick={() => trackEvent('travel_link_click', 'classic')}
                           title="Open Torn travel agency"
                           className="inline-flex items-center gap-0.5 text-[11px] text-[#93c5fd] hover:underline"

@@ -52,13 +52,18 @@ describe('Cloudflare Worker backend', () => {
       (await worker.fetch(new Request('https://w.test/telemetry', { method: 'POST', headers: { Origin: 'https://evil.example' } }), BASE_ENV)).status,
     ).toBe(403);
 
-    // Preflight -> 204
+    // Arbitrary third-party .vercel.app origin -> 403 (prevents cross-site abuse)
+    expect(
+      (await worker.fetch(new Request('https://w.test/telemetry', { method: 'OPTIONS', headers: { Origin: 'https://evil-attacker.vercel.app' } }), BASE_ENV)).status,
+    ).toBe(403);
+
+    // Project's own Vercel preview preflight -> 204
     const pre = await worker.fetch(
-      new Request('https://w.test/telemetry', { method: 'OPTIONS', headers: { Origin: 'https://preview-12.vercel.app' } }),
+      new Request('https://w.test/telemetry', { method: 'OPTIONS', headers: { Origin: 'https://torn-travel-free-git-develop-piefoodapp.vercel.app' } }),
       BASE_ENV,
     );
     expect(pre.status).toBe(204);
-    expect(pre.headers.get('Access-Control-Allow-Origin')).toBe('https://preview-12.vercel.app');
+    expect(pre.headers.get('Access-Control-Allow-Origin')).toBe('https://torn-travel-free-git-develop-piefoodapp.vercel.app');
 
     // Wrong method -> 405
     expect(
@@ -422,5 +427,22 @@ describe('Cloudflare Worker backend', () => {
     }
     expect(alertUrls.some((u) => u.includes('api.resend.com/emails'))).toBe(true);
     expect(alertUrls.some((u) => u.includes('log_poller_error'))).toBe(true);
+
+    // Secrets in poller errors must be redacted before writing to public-read poller_runs
+    let loggedErrBody = '';
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes('log_poller_error')) {
+        loggedErrBody = String(init?.body ?? '');
+        return jsonResponse({ ok: true });
+      }
+      throw new Error('upstream failed at https://api.torn.com/v2/torn/items?key=TOPSECRET999&x=1');
+    });
+    await worker.fetch(
+      new Request('https://w.test/trigger?job=cityshop', { headers: { Authorization: 'Bearer super-admin-secret' } }),
+      BASE_ENV,
+    );
+    expect(loggedErrBody).not.toContain('TOPSECRET999');
+    expect(loggedErrBody).toContain('[redacted]');
   });
 });

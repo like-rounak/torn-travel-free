@@ -16,6 +16,11 @@
     "seed": "pnpm --filter @torn-travel/core seed",
     "lint": "pnpm --filter @torn-travel/web lint"
   },
+  "pnpm": {
+    "overrides": {
+      "postcss": ">=8.5.23"
+    }
+  },
   "devDependencies": {
     "@testing-library/jest-dom": "^8.0.0",
     "@testing-library/react": "^16.3.3",

@@ -36,13 +36,54 @@ const ALLOWED_STOCK_BUCKETS = new Set(['unknown', '0', '1-25', '26-100', '101-50
 const ALLOWED_AGE_BUCKETS = new Set(['unknown', '0-2m', '3-5m', '6-15m', '16m+']);
 const ALLOWED_METHODS = new Set(['standard', 'airstrip', 'private', 'business']);
 const MAX_TELEMETRY_BYTES = 512;
+const MAX_RATE_IPS = 500;
 const DB_ALERT_BYTES = 400 * 1024 * 1024; // 400 MB (80% of 500 MB Free Plan)
 const ADMIN_TORN_ID = 3815420; // Lithium69
 const TOP_TRADERS_COUNT = 20;
+const encoder = new TextEncoder();
 
 let stockFailureStreak = 0;
 let telemetryHits: number[] = [];
+const telemetryHitsByIp = new Map<string, number[]>();
+const adminHitsByIp = new Map<string, number[]>();
 const lastAlertSentMs: Record<string, number> = {};
+
+function redactSecrets(input: string): string {
+  return input
+    .replace(/([?&]key=)[^&\s"']+/gi, '$1[redacted]')
+    .replace(/sb_secret_[A-Za-z0-9_-]+/g, '[redacted]')
+    .replace(/Bearer\s+[^\s"']+/gi, 'Bearer [redacted]')
+    .replace(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, '[redacted]');
+}
+
+async function timingSafeEqual(a: string, b: string): Promise<boolean> {
+  const [hashA, hashB] = await Promise.all([
+    crypto.subtle.digest('SHA-256', encoder.encode(a)),
+    crypto.subtle.digest('SHA-256', encoder.encode(b)),
+  ]);
+  const bytesA = new Uint8Array(hashA);
+  const bytesB = new Uint8Array(hashB);
+  let diff = a.length ^ b.length;
+  for (let i = 0; i < bytesA.length; i++) diff |= bytesA[i] ^ bytesB[i];
+  return diff === 0;
+}
+
+function allowIpHit(store: Map<string, number[]>, ip: string, limitPerMin: number): boolean {
+  const now = Date.now();
+  const key = ip.slice(0, 64) || 'unknown';
+  if (store.size >= MAX_RATE_IPS && !store.has(key)) {
+    const oldest = store.keys().next().value;
+    if (oldest) store.delete(oldest);
+  }
+  const fresh = (store.get(key) ?? []).filter((t) => now - t < 60_000);
+  if (fresh.length >= limitPerMin) {
+    store.set(key, fresh);
+    return false;
+  }
+  fresh.push(now);
+  store.set(key, fresh);
+  return true;
+}
 // Polite 60s caching: skip redundant Supabase RPC writes when upstream feeds haven't changed.
 let lastStockFingerprint: string | null = null;
 let lastMarketFingerprint: string | null = null;
@@ -108,7 +149,7 @@ async function callSupabaseRpc<T = unknown>(
 }
 
 async function logPollerError(env: Env, job: string, err: unknown, durationMs: number): Promise<void> {
-  const msg = err instanceof Error ? err.message : String(err);
+  const msg = redactSecrets(err instanceof Error ? err.message : String(err));
   try {
     await callSupabaseRpc(env, 'log_poller_error', {
       p_job: job,
@@ -116,7 +157,7 @@ async function logPollerError(env: Env, job: string, err: unknown, durationMs: n
       p_duration_ms: durationMs,
     });
   } catch (logErr) {
-    console.error(`Failed to record poller error for ${job}:`, logErr);
+    console.error(`Failed to record poller error for ${job}:`, redactSecrets(String(logErr)));
   }
 }
 
@@ -417,7 +458,7 @@ async function sendEmailAlert(env: Env, kind: string, subject: string, text: str
 function isAllowedOrigin(origin: string | null, env: Env): boolean {
   if (!origin) return false;
   if (origin === 'http://localhost:3005' || origin === 'http://localhost:3000') return true;
-  if (/^https:\/\/[a-z0-9-]+\.vercel\.app$/i.test(origin)) return true;
+  if (/^https:\/\/torn-travel-free(?:-[a-z0-9-]+)?\.vercel\.app$/i.test(origin)) return true;
   if (env.ALLOWED_ORIGINS) {
     const list = env.ALLOWED_ORIGINS.split(',').map((s) => s.trim().replace(/\/$/, ''));
     if (list.includes(origin.replace(/\/$/, ''))) return true;
@@ -427,18 +468,20 @@ function isAllowedOrigin(origin: string | null, env: Env): boolean {
 
 function corsHeaders(origin: string | null): Record<string, string> {
   return {
-    'Access-Control-Allow-Origin': origin ?? '*',
+    'Access-Control-Allow-Origin': origin ?? '',
     'Access-Control-Allow-Methods': 'POST, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type',
     'Access-Control-Max-Age': '86400',
+    'X-Content-Type-Options': 'nosniff',
     Vary: 'Origin',
   };
 }
 
-function allowTelemetryHit(): boolean {
+function allowTelemetryHit(ip: string): boolean {
   const now = Date.now();
   telemetryHits = telemetryHits.filter((t) => now - t < 60_000);
   if (telemetryHits.length >= 120) return false;
+  if (!allowIpHit(telemetryHitsByIp, ip, 30)) return false;
   telemetryHits.push(now);
   return true;
 }
@@ -454,7 +497,8 @@ async function handleTelemetry(request: Request, env: Env): Promise<Response> {
   if (request.method !== 'POST') {
     return new Response(null, { status: 405, headers: corsHeaders(origin) });
   }
-  if (!allowTelemetryHit()) {
+  const clientIp = request.headers.get('CF-Connecting-IP') ?? 'local';
+  if (!allowTelemetryHit(clientIp)) {
     return new Response(null, { status: 429, headers: corsHeaders(origin) });
   }
   const declaredLen = Number(request.headers.get('Content-Length') ?? 0);
@@ -468,7 +512,8 @@ async function handleTelemetry(request: Request, env: Env): Promise<Response> {
   } catch {
     return new Response(null, { status: 400, headers: corsHeaders(origin) });
   }
-  if (rawText.length === 0 || rawText.length > MAX_TELEMETRY_BYTES) {
+  const rawByteLen = encoder.encode(rawText).byteLength;
+  if (rawByteLen === 0 || rawByteLen > MAX_TELEMETRY_BYTES) {
     return new Response(null, { status: 413, headers: corsHeaders(origin) });
   }
 
@@ -560,10 +605,11 @@ async function callSupabaseGet<T = unknown>(env: Env, pathAndQuery: string): Pro
 
 function adminCorsHeaders(origin: string | null): Record<string, string> {
   return {
-    'Access-Control-Allow-Origin': origin ?? '*',
+    'Access-Control-Allow-Origin': origin ?? '',
     'Access-Control-Allow-Methods': 'GET, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, X-Torn-Api-Key',
     'Access-Control-Max-Age': '3600',
+    'X-Content-Type-Options': 'nosniff',
     Vary: 'Origin',
   };
 }
@@ -582,6 +628,10 @@ async function handleAdminSummary(request: Request, env: Env): Promise<Response>
   }
   if (request.method !== 'GET') {
     return new Response(null, { status: 405, headers: adminCorsHeaders(origin) });
+  }
+  const clientIp = request.headers.get('CF-Connecting-IP') ?? 'local';
+  if (!allowIpHit(adminHitsByIp, clientIp, 15)) {
+    return Response.json({ error: 'Too many requests.' }, { status: 429, headers: adminCorsHeaders(origin) });
   }
 
   const tornKey = (request.headers.get('X-Torn-Api-Key') ?? '').trim();
@@ -694,7 +744,7 @@ async function handleAdminSummary(request: Request, env: Env): Promise<Response>
       { headers: { ...adminCorsHeaders(origin), 'Cache-Control': 'no-store' } },
     );
   } catch (err) {
-    const safeMsg = String(err).replace(/key=[^&\s"']+/gi, 'key=[redacted]').slice(0, 200);
+    const safeMsg = redactSecrets(String(err)).slice(0, 200);
     console.error(JSON.stringify({ event: 'admin_summary_error', error: safeMsg }));
     return Response.json({ error: 'Internal admin summary error.' }, { status: 500, headers: adminCorsHeaders(origin) });
   }
@@ -796,7 +846,8 @@ export default {
       if (!env.ADMIN_SECRET) {
         return Response.json({ error: 'ADMIN_SECRET not configured; manual trigger disabled.' }, { status: 403 });
       }
-      if (request.headers.get('Authorization') !== `Bearer ${env.ADMIN_SECRET}`) {
+      const authHeader = request.headers.get('Authorization') ?? '';
+      if (!(await timingSafeEqual(authHeader, `Bearer ${env.ADMIN_SECRET}`))) {
         return Response.json({ error: 'Unauthorized' }, { status: 401 });
       }
       const job = url.searchParams.get('job') ?? 'stocks';
