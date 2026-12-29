@@ -986,3 +986,17 @@ describe('pause for next trip restock', () => {
     assert.equal(ignoreStock.trips[0]?.waitMinutes ?? 0, 0);
   });
 });
+
+describe('new player Level 15 defaults & level parsing', () => {
+  it('defaults to Travel 2.0 Level 15 base capacity (10) and standard flights', () => {
+    assert.equal(DEFAULT_PLANNER_SETTINGS.capacity, 10);
+    assert.equal(DEFAULT_PLANNER_SETTINGS.travelMethod, 'standard');
+  });
+
+  it('parses player level from Torn profile payload', () => {
+    const low = parseTornProfileStatus({ player_id: 123, name: 'Newbie', level: 12, status: { state: 'Okay' } });
+    const high = parseTornProfileStatus({ player_id: 456, name: 'Flyer', level: 42, status: { state: 'Okay' } });
+    assert.equal(low.level, 12);
+    assert.equal(high.level, 42);
+  });
+});

@@ -264,9 +264,13 @@ export function parseTornProfileStatus(raw: Record<string, unknown>): UserTravel
     ? upgradeMethod(perks.travelMethodHint, activeMethod)
     : perks.travelMethodHint ?? (hasPrivateIsland ? 'airstrip' : undefined);
 
+  const level =
+    typeof raw.level === 'number' && Number.isFinite(raw.level) ? Math.floor(raw.level) : undefined;
+
   return {
     tornId: Number(raw.player_id ?? raw.id ?? 0),
     name: String(raw.name ?? 'Unknown'),
+    level,
     state,
     description,
     destination: destination === 'Torn' ? null : destination,

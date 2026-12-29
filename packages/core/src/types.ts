@@ -367,6 +367,7 @@ export type TornKeyTier = 'public' | 'minimal' | 'limited' | 'full';
 export interface UserTravelStatus {
   tornId: number;
   name: string;
+  level?: number;
   state: string;
   description: string;
   destination: string | null;

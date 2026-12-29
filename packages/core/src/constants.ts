@@ -172,10 +172,10 @@ export const CATEGORY_ORDER: ItemCategory[] = ['plushie', 'flower', 'drug', 'con
 export const DEFAULT_PLANNER_SETTINGS: PlannerSettings = {
   timeDisplay: 'local',
   clockFormat: '24h',
-  capacity: 28,
+  capacity: 10,
   companySpecial: 'none',
   bagMode: 'mixed',
-  travelMethod: 'airstrip',
+  travelMethod: 'standard',
   mailingBook: false,
   applyMarketTax: false,
   deductBctCost: false,
