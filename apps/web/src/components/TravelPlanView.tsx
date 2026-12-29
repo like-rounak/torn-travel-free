@@ -88,7 +88,7 @@ function ItemIcon({ itemId, size = 18, className = '' }: { itemId: number; size?
       height={size}
       loading="lazy"
       decoding="async"
-      style={{ width: size, height: size }}
+      style={{ width: size, height: size, minWidth: size, maxWidth: 'none' }}
       className={`shrink-0 object-contain ${className}`}
       onError={(ev) => {
         (ev.currentTarget as HTMLImageElement).style.display = 'none';
@@ -205,7 +205,7 @@ function PredictionTimeline({
 
   return (
     <div className="overflow-x-auto border-b border-[#20242c] bg-[#0c0e11] px-5 py-4">
-      <div className="min-w-[680px]">
+      <div className="min-w-[860px]">
         {/* Top Axis with Flags + Deadline Markers */}
         <div className="relative mb-2 h-14">
           {/* Baseline endpoints */}
@@ -236,6 +236,7 @@ function PredictionTimeline({
               >
                 <div className="flex flex-col items-center">
                   <span
+                    suppressHydrationWarning
                     className={`font-mono-num text-[10px] ${
                       ind.isEnforced ? meta.activeCls : 'text-[#677080]'
                     }`}
@@ -276,6 +277,7 @@ function PredictionTimeline({
               {/* Flag landing node */}
               <div
                 style={{ left: pctOf(land) }}
+                suppressHydrationWarning
                 title={`#${trip.tripNumber} ${trip.countryName} · lands ${formatClock(trip.landAbroadAt ?? trip.departAt, settings.timeDisplay, settings.clockFormat)}`}
                 className="absolute bottom-[6px] -translate-x-1/2 rounded-full border border-[#3b82f6]/80 bg-[#111317] p-1"
               >
@@ -321,13 +323,15 @@ function PredictionTimeline({
                           : 'live'}
                     </span>
                   </div>
-                  <div className="font-mono-num text-[11px] font-medium" style={{ color: primaryColor }}>
-                    ~{trip.predictedStockOnLanding !== null && trip.predictedStockOnLanding !== undefined
-                      ? trip.predictedStockOnLanding.toLocaleString()
-                      : '?'}
+                  <div className="font-mono-num text-[11px] font-medium leading-tight" style={{ color: primaryColor }}>
+                    <div>
+                      ~{trip.predictedStockOnLanding !== null && trip.predictedStockOnLanding !== undefined
+                        ? trip.predictedStockOnLanding.toLocaleString('en-US')
+                        : '?'}
+                    </div>
                     {!trip.isLiveSnapshot && trip.stockProbability !== undefined && (
-                      <span
-                        className={`ml-1 text-[10px] ${
+                      <div
+                        className={`text-[10px] ${
                           trip.stockProbability >= 0.75
                             ? 'text-[#4ade80]'
                             : trip.stockProbability >= 0.5
@@ -337,7 +341,7 @@ function PredictionTimeline({
                         title={`${trip.predictionModel ?? 'semi_markov'} · ±3% flight variance${trip.oosCooldownP50Min ? ` · OOS p20/p50/p80: ${trip.oosCooldownP20Min}/${trip.oosCooldownP50Min}/${trip.oosCooldownP80Min}m` : ''}${trip.peakP90Qty ? ` · peak ~${trip.peakP90Qty.toLocaleString()}` : ''}`}
                       >
                         {Math.round(trip.stockProbability * 100)}%
-                      </span>
+                      </div>
                     )}
                   </div>
                 </div>
@@ -374,7 +378,7 @@ function PredictionTimeline({
                         ),
                       }}
                     >
-                      ~{trip.alternativeItem.predictedStockOnLanding?.toLocaleString() ?? '?'}
+                      ~{trip.alternativeItem.predictedStockOnLanding?.toLocaleString('en-US') ?? '?'}
                     </div>
                     {settings.showStockPrediction && (
                       <div className="mt-1">
@@ -398,7 +402,7 @@ function PredictionTimeline({
           <div
             style={{
               height:
-                (settings.showStockPrediction ? 158 : 104) +
+                (settings.showStockPrediction ? 172 : 118) +
                 (settings.showAlternativeItem ? (settings.showStockPrediction ? 128 : 86) : 0),
             }}
           />
@@ -718,8 +722,8 @@ export const TravelPlanView = memo(function TravelPlanView({
                     )}
                   </div>
                 </div>
-                <div className="mb-1.5 flex items-center justify-between pl-4 text-[11px] text-[#7c8596]" suppressHydrationWarning>
-                  <span className="font-mono-num">
+                <div className="mb-1.5 flex items-center justify-between pl-4 text-[11px] text-[#7c8596]">
+                  <span className="font-mono-num" suppressHydrationWarning>
                     {formatClock(trip.departAt, settings.timeDisplay, settings.clockFormat)} →{' '}
                     {formatClock(trip.returnAt ?? trip.landAbroadAt, settings.timeDisplay, settings.clockFormat)} ·{' '}
                     {formatDurationShort(trip.durationMinutes)}
@@ -955,11 +959,11 @@ export const TravelPlanView = memo(function TravelPlanView({
                       <div className="mt-0.5 pl-7 text-[11px] text-[#7c8596]">{trip.note}</div>
                     )}
                   </td>
-                  <td className="font-mono-num px-3 py-3 align-top whitespace-nowrap text-[#9aa3b2]" suppressHydrationWarning>
-                    <div>
+                  <td className="font-mono-num px-3 py-3 align-top whitespace-nowrap text-[#9aa3b2]">
+                    <div suppressHydrationWarning>
                       {formatClock(trip.departAt, settings.timeDisplay, settings.clockFormat)}
                       <span className="mx-1 text-[#4c5463]">→</span>
-                      <span className="text-[#eceef2]">
+                      <span className="text-[#eceef2]" suppressHydrationWarning>
                         {formatClock(
                           trip.returnAt ?? trip.landAbroadAt,
                           settings.timeDisplay,
@@ -967,7 +971,7 @@ export const TravelPlanView = memo(function TravelPlanView({
                         )}
                       </span>
                     </div>
-                    <div className="text-[11px] text-[#7c8596]">
+                    <div className="text-[11px] text-[#7c8596]" suppressHydrationWarning>
                       {formatDurationShort(trip.durationMinutes)}
                       {trip.landAbroadAt && !trip.isOneWayEnd && trip.currentPhase !== 'in_abroad'
                         ? ` · land ${formatClock(trip.landAbroadAt, settings.timeDisplay, settings.clockFormat)}`

@@ -145,7 +145,7 @@ export const ItemsPanel = memo(function ItemsPanel({
                         {e.roiPercent.toFixed(0)}%
                       </span>
                       <span className={stockTone}>
-                        {e.item.stock.toLocaleString()} left
+                        {e.item.stock.toLocaleString('en-US')} left
                       </span>
                       {e.resolvedSellSource && (
                         <span className={`font-sans text-[10px] font-medium ${SRC_BADGE[e.resolvedSellSource].cls}`}>
