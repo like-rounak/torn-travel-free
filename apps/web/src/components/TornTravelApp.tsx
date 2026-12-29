@@ -448,10 +448,11 @@ export function TornTravelApp({
     ],
   );
 
-  // Record pending local trip intent when airborne (used strictly to diff outcome on return)
+  // Record pending local trip intent when airborne or just landed abroad (diffed on return flight)
   useEffect(() => {
     if (!connected || !user || !Array.isArray(user.bagItemIds)) return;
-    if (user.currentTravel.status !== 'flying_to' || !user.currentTravel.countryCode) return;
+    const status = user.currentTravel.status;
+    if ((status !== 'flying_to' && status !== 'in_abroad') || !user.currentTravel.countryCode) return;
     const existing = loadPendingTripIntent();
     if (existing && existing.countryCode === user.currentTravel.countryCode) return;
 

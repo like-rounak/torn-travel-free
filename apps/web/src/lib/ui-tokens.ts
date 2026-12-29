@@ -1,9 +1,24 @@
 import type {
+  CountryCode,
   EvaluatedMarketItem,
   ItemCategory,
   OutboundBuySource,
   ResolvedPriceSource,
 } from '@torn-travel/core';
+
+export const COUNTRY_RING_COLOR: Record<CountryCode, string> = {
+  mex: 'border-[#008f5a]',
+  cay: 'border-[#2563eb]',
+  can: 'border-[#dc2626]',
+  haw: 'border-[#ef4444]',
+  uni: 'border-[#3b82f6]',
+  arg: 'border-[#74acdf]',
+  swi: 'border-[#da291c]',
+  jap: 'border-[#e11d48]',
+  chi: 'border-[#de2910]',
+  uae: 'border-[#10b981]',
+  sou: 'border-[#eab308]',
+};
 
 export const SRC_BADGE: Record<ResolvedPriceSource, { label: string; cls: string }> = {
   city_shop: { label: 'City', cls: 'text-[#4ade80]' },

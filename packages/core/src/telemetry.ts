@@ -92,8 +92,18 @@ export function classifyTripOutcome(
   currentItemIds: number[],
   nowMs: number = Date.now(),
 ): AnonymousTripOutcomePayload {
-  const baseline = new Set(intent.preTripItemIds);
-  const newlyAcquired = currentItemIds.filter((id) => id > 0 && !baseline.has(id));
+  // Multiset diff handles buying additional units of an item already carried outbound (e.g. Xanax).
+  const baselineCounts = new Map<number, number>();
+  for (const id of intent.preTripItemIds) {
+    if (id > 0) baselineCounts.set(id, (baselineCounts.get(id) ?? 0) + 1);
+  }
+  const newlyAcquired: number[] = [];
+  for (const id of currentItemIds) {
+    if (id <= 0) continue;
+    const rem = baselineCounts.get(id) ?? 0;
+    if (rem > 0) baselineCounts.set(id, rem - 1);
+    else newlyAcquired.push(id);
+  }
   const boughtSuggested = newlyAcquired.includes(intent.suggestedItemId);
   const boughtOther = newlyAcquired.find((id) => id !== intent.suggestedItemId) ?? null;
 

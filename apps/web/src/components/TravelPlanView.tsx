@@ -11,6 +11,7 @@ import {
   EyeOff,
   Flag,
   Flame,
+  Pause,
   Pill,
   Plane,
   ShieldAlert,
@@ -43,6 +44,7 @@ import { trackEvent } from '@/lib/telemetry';
 import {
   CATEGORY_DOT,
   CATEGORY_TEXT,
+  COUNTRY_RING_COLOR,
   SHORT_BUY_SRC,
   SRC_BADGE,
   cashGradeClass,
@@ -271,32 +273,66 @@ function PredictionTimeline({
           })}
 
           {/* Trip Nodes */}
-          {tripSlices.map(({ trip, land, dep, ret }) => (
-            <div key={trip.tripNumber}>
-              {/* Depart/Return tick dots */}
-              {dep > 0.5 && (
+          {tripSlices.map(({ trip, land, dep, ret }) => {
+            const waitMin = trip.waitMinutes ?? 0;
+            const pauseStart = Math.max(0, dep - waitMin);
+            const pauseMid = pauseStart + (dep - pauseStart) / 2;
+            const ringCls = trip.countryCode
+              ? COUNTRY_RING_COLOR[trip.countryCode]
+              : 'border-[#3b82f6]/80';
+
+            return (
+              <div key={trip.tripNumber}>
+                {/* Pause / Wait indicator on the rail before departing for a restock */}
+                {waitMin > 0 && (
+                  <>
+                    <div
+                      style={{
+                        left: pctOf(pauseStart),
+                        width: pctOf(Math.max(1, dep - pauseStart)),
+                      }}
+                      className="absolute bottom-[16px] h-[2px] bg-[#fbbf24]/70"
+                    />
+                    <div
+                      style={{ left: pctOf(pauseMid) }}
+                      title={`Wait ${formatDurationShort(waitMin)} in Torn for restock`}
+                      aria-label={`Wait ${formatDurationShort(waitMin)}`}
+                      className="absolute bottom-[6px] flex -translate-x-1/2 flex-col items-center"
+                    >
+                      <span className="font-mono-num mb-0.5 text-[10px] font-medium whitespace-nowrap text-[#fbbf24]">
+                        {formatDurationShort(waitMin)}
+                      </span>
+                      <span className="flex h-5 w-5 items-center justify-center rounded-full border border-[#fbbf24]/80 bg-[#1b160c] text-[#fbbf24]">
+                        <Pause className="h-2.5 w-2.5" />
+                      </span>
+                    </div>
+                  </>
+                )}
+                {/* Depart/Return tick dots */}
+                {dep > 0.5 && (
+                  <div
+                    style={{ left: pctOf(dep) }}
+                    className="absolute bottom-[13px] h-2 w-2 -translate-x-1/2 rounded-full border border-[#7c8596] bg-[#0c0e11]"
+                  />
+                )}
+                {!trip.isOneWayEnd && ret < totalMin - 0.5 && (
+                  <div
+                    style={{ left: pctOf(ret) }}
+                    className="absolute bottom-[13px] h-2 w-2 -translate-x-1/2 rounded-full border border-[#7c8596] bg-[#0c0e11]"
+                  />
+                )}
+                {/* Perfect circular country flag badge with country-matched border */}
                 <div
-                  style={{ left: pctOf(dep) }}
-                  className="absolute bottom-[13px] h-2 w-2 -translate-x-1/2 rounded-full border border-[#7c8596] bg-[#0c0e11]"
-                />
-              )}
-              {!trip.isOneWayEnd && ret < totalMin - 0.5 && (
-                <div
-                  style={{ left: pctOf(ret) }}
-                  className="absolute bottom-[13px] h-2 w-2 -translate-x-1/2 rounded-full border border-[#7c8596] bg-[#0c0e11]"
-                />
-              )}
-              {/* Flag landing node */}
-              <div
-                style={{ left: pctOf(land) }}
-                suppressHydrationWarning
-                title={`#${trip.tripNumber} ${trip.countryName} · lands ${formatClock(trip.landAbroadAt ?? trip.departAt, settings.timeDisplay, settings.clockFormat)}`}
-                className="absolute bottom-[6px] -translate-x-1/2 rounded-full border border-[#3b82f6]/80 bg-[#111317] p-1"
-              >
-                <CountryFlag code={trip.countryCode} size="sm" />
+                  style={{ left: pctOf(land) }}
+                  suppressHydrationWarning
+                  title={`#${trip.tripNumber} ${trip.countryName} · lands ${formatClock(trip.landAbroadAt ?? trip.departAt, settings.timeDisplay, settings.clockFormat)}`}
+                  className={`absolute bottom-[3px] flex h-7 w-7 -translate-x-1/2 items-center justify-center overflow-hidden rounded-full border-2 bg-[#111317] ${ringCls}`}
+                >
+                  <CountryFlag code={trip.countryCode} variant="circle" />
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
 
         {/* Per-Trip Prediction Strip */}
@@ -336,25 +372,9 @@ function PredictionTimeline({
                     </span>
                   </div>
                   <div className="font-mono-num text-[11px] font-medium leading-tight" style={{ color: primaryColor }}>
-                    <div>
-                      ~{trip.predictedStockOnLanding !== null && trip.predictedStockOnLanding !== undefined
-                        ? trip.predictedStockOnLanding.toLocaleString('en-US')
-                        : '?'}
-                    </div>
-                    {!trip.isLiveSnapshot && trip.stockProbability !== undefined && (
-                      <div
-                        className={`text-[10px] ${
-                          trip.stockProbability >= 0.75
-                            ? 'text-[#4ade80]'
-                            : trip.stockProbability >= 0.5
-                              ? 'text-[#fbbf24]'
-                              : 'text-[#f87171]'
-                        }`}
-                        title={`${trip.predictionModel ?? 'semi_markov'} · ±3% flight variance${trip.oosCooldownP50Min ? ` · OOS p20/p50/p80: ${trip.oosCooldownP20Min}/${trip.oosCooldownP50Min}/${trip.oosCooldownP80Min}m` : ''}${trip.peakP90Qty ? ` · peak ~${trip.peakP90Qty.toLocaleString()}` : ''}`}
-                      >
-                        {Math.round(trip.stockProbability * 100)}%
-                      </div>
-                    )}
+                    ~{trip.predictedStockOnLanding !== null && trip.predictedStockOnLanding !== undefined
+                      ? trip.predictedStockOnLanding.toLocaleString('en-US')
+                      : '?'}
                   </div>
                 </div>
 
@@ -414,7 +434,7 @@ function PredictionTimeline({
           <div
             style={{
               height:
-                (settings.showStockPrediction ? 172 : 118) +
+                (settings.showStockPrediction ? 158 : 104) +
                 (settings.showAlternativeItem ? (settings.showStockPrediction ? 128 : 86) : 0),
             }}
           />
@@ -702,22 +722,9 @@ export const TravelPlanView = memo(function TravelPlanView({
                       </span>
                     )}
                     {(trip.waitMinutes ?? 0) > 0 && (
-                      <span className="font-mono-num rounded bg-[#fbbf24]/15 px-1.5 py-0.5 text-[10px] font-medium text-[#fbbf24]">
+                      <span className="font-mono-num inline-flex items-center gap-1 rounded bg-[#fbbf24]/15 px-1.5 py-0.5 text-[10px] font-medium text-[#fbbf24]">
+                        <Pause className="h-2.5 w-2.5" />
                         Wait {formatDurationShort(trip.waitMinutes!)}
-                      </span>
-                    )}
-                    {!trip.isLiveSnapshot && trip.stockProbability !== undefined && (
-                      <span
-                        title={`${trip.predictionModel ?? 'semi_markov'} · ±3% flight variance${trip.oosCooldownP50Min ? ` · OOS ${trip.oosCooldownP20Min}/${trip.oosCooldownP50Min}/${trip.oosCooldownP80Min}m` : ''}`}
-                        className={`font-mono-num rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                          trip.stockProbability >= 0.75
-                            ? 'bg-[#4ade80]/15 text-[#4ade80]'
-                            : trip.stockProbability >= 0.5
-                              ? 'bg-[#fbbf24]/15 text-[#fbbf24]'
-                              : 'bg-[#f87171]/15 text-[#f87171]'
-                        }`}
-                      >
-                        {Math.round(trip.stockProbability * 100)}%
                       </span>
                     )}
                   </div>
@@ -770,7 +777,7 @@ export const TravelPlanView = memo(function TravelPlanView({
                             <span className="rounded bg-[#3b82f6]/15 px-1 py-0.5 text-[9px] font-medium text-[#93c5fd]">
                               Carrying
                             </span>
-                            <ItemIcon itemId={ci.itemId} size={18} />
+                            <ItemIcon itemId={ci.itemId} size={24} />
                             <span className="font-mono-num text-[#9aa3b2]">{ci.qty}×</span>
                             <span className="text-[#eceef2]">{ci.itemName}</span>
                             <span className="font-mono-num text-[10px] text-[#4ade80]">
@@ -795,7 +802,7 @@ export const TravelPlanView = memo(function TravelPlanView({
                             <div className="flex flex-wrap items-center gap-1.5">
                               <span className="text-[10px] font-medium uppercase text-[#fbbf24]">Out</span>
                               <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${CATEGORY_DOT[oi.category]}`} />
-                              <ItemIcon itemId={oi.itemId} size={18} />
+                              <ItemIcon itemId={oi.itemId} size={24} />
                               <span className="font-mono-num text-[#9aa3b2]">{oi.qty}×</span>
                               <a
                                 href={tornBuyUrl(oi.itemId, oi.itemName, oi.buySource)}
@@ -845,7 +852,7 @@ export const TravelPlanView = memo(function TravelPlanView({
                       <div key={bi.itemId} className="flex items-center gap-1.5">
                         {betaMode && <span className="text-[10px] font-medium uppercase text-[#4ade80]">In</span>}
                         <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${CATEGORY_DOT[bi.category]}`} />
-                        <ItemIcon itemId={bi.itemId} size={18} />
+                        <ItemIcon itemId={bi.itemId} size={24} />
                         <span className="font-mono-num text-[#9aa3b2]">{bi.qty}×</span>
                         <span className={CATEGORY_TEXT[bi.category]}>{bi.itemName}</span>
                         {bi.usedBonusSlot && <span className="font-mono-num text-[10px] text-[#7c8596]">+5</span>}
@@ -926,22 +933,9 @@ export const TravelPlanView = memo(function TravelPlanView({
                         </span>
                       )}
                       {(trip.waitMinutes ?? 0) > 0 && (
-                        <span className="font-mono-num rounded bg-[#fbbf24]/15 px-1.5 py-0.5 text-[11px] font-medium text-[#fbbf24]">
+                        <span className="font-mono-num inline-flex items-center gap-1 rounded bg-[#fbbf24]/15 px-1.5 py-0.5 text-[11px] font-medium text-[#fbbf24]">
+                          <Pause className="h-3 w-3" />
                           Wait {formatDurationShort(trip.waitMinutes!)}
-                        </span>
-                      )}
-                      {!trip.isLiveSnapshot && trip.stockProbability !== undefined && (
-                        <span
-                          title={`${trip.predictionModel ?? 'semi_markov'} · ±3% flight variance${trip.oosCooldownP50Min ? ` · OOS p20/p50/p80: ${trip.oosCooldownP20Min}/${trip.oosCooldownP50Min}/${trip.oosCooldownP80Min}m` : ''}${trip.peakP90Qty ? ` · peak ~${trip.peakP90Qty.toLocaleString()}` : ''}`}
-                          className={`font-mono-num rounded px-1.5 py-0.5 text-[11px] font-medium ${
-                            trip.stockProbability >= 0.75
-                              ? 'bg-[#4ade80]/15 text-[#4ade80]'
-                              : trip.stockProbability >= 0.5
-                                ? 'bg-[#fbbf24]/15 text-[#fbbf24]'
-                                : 'bg-[#f87171]/15 text-[#f87171]'
-                          }`}
-                        >
-                          {Math.round(trip.stockProbability * 100)}%
                         </span>
                       )}
                       {trip.isOneWayEnd && (
@@ -999,7 +993,7 @@ export const TravelPlanView = memo(function TravelPlanView({
                               <span className="rounded bg-[#3b82f6]/15 px-1 py-0.5 text-[9px] font-medium text-[#93c5fd]">
                                 Carrying
                               </span>
-                              <ItemIcon itemId={ci.itemId} size={18} />
+                              <ItemIcon itemId={ci.itemId} size={24} />
                               <span className="font-mono-num text-[#9aa3b2]">{ci.qty}×</span>
                               <span className="text-[#eceef2]">{ci.itemName}</span>
                               <span className={`font-mono-num text-[11px] ${ci.sellableHere ? 'text-[#4ade80]' : 'text-[#677080]'}`}>
@@ -1023,7 +1017,7 @@ export const TravelPlanView = memo(function TravelPlanView({
                             <div key={oi.itemId} className="flex flex-col whitespace-nowrap">
                               <div className="inline-flex items-center gap-1.5">
                                 <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${CATEGORY_DOT[oi.category]}`} />
-                                <ItemIcon itemId={oi.itemId} size={18} />
+                                <ItemIcon itemId={oi.itemId} size={24} />
                                 <span className="font-mono-num text-[#9aa3b2]">{oi.qty}×</span>
                                 <a
                                   href={tornBuyUrl(oi.itemId, oi.itemName, oi.buySource)}
@@ -1079,7 +1073,7 @@ export const TravelPlanView = memo(function TravelPlanView({
                             className="inline-flex items-center gap-1.5 whitespace-nowrap"
                           >
                             <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${CATEGORY_DOT[bi.category]}`} />
-                            <ItemIcon itemId={bi.itemId} size={18} />
+                            <ItemIcon itemId={bi.itemId} size={24} />
                             <span className="font-mono-num text-[#9aa3b2]">{bi.qty}×</span>
                             <span className={CATEGORY_TEXT[bi.category]}>{bi.itemName}</span>
                             {bi.usedBonusSlot && (
