@@ -426,7 +426,8 @@ export const TravelPlanView = memo(function TravelPlanView({
               ? 'Returning to Torn'
               : 'Empty';
         const tag = t.isCurrentTrip ? '[NOW] ' : t.isRehab ? '[REHAB] ' : '';
-        return `${t.tripNumber}. ${tag}${t.countryName} — ${outText}${itemsText} | ${formatClock(t.departAt, settings.timeDisplay, settings.clockFormat)} → ${formatClock(t.returnAt ?? t.landAbroadAt, settings.timeDisplay, settings.clockFormat)} | carry ${formatMoney(t.totalCashNeeded)} | ${formatMoney(t.profit)}`;
+        const waitText = t.waitMinutes && t.waitMinutes > 0 ? `[WAIT ${formatDurationShort(t.waitMinutes)}] ` : '';
+        return `${t.tripNumber}. ${tag}${waitText}${t.countryName} — ${outText}${itemsText} | ${formatClock(t.departAt, settings.timeDisplay, settings.clockFormat)} → ${formatClock(t.returnAt ?? t.landAbroadAt, settings.timeDisplay, settings.clockFormat)} | carry ${formatMoney(t.totalCashNeeded)} | ${formatMoney(t.profit)}`;
       }),
     ];
     await navigator.clipboard.writeText(lines.join('\n'));
@@ -443,6 +444,7 @@ export const TravelPlanView = memo(function TravelPlanView({
       ...(betaMode ? ['OutboundItems', 'OutboundProfit'] : []),
       'Items',
       'TotalQty',
+      'WaitMinutes',
       'Depart',
       'LandAbroad',
       'Return',
@@ -464,6 +466,7 @@ export const TravelPlanView = memo(function TravelPlanView({
         : []),
       `"${t.items.map((i) => `${i.qty}x ${i.itemName}`).join(' + ').replace(/"/g, '""')}"`,
       t.totalQty,
+      t.waitMinutes ?? 0,
       t.departAt,
       t.landAbroadAt ?? '',
       t.returnAt ?? '',
@@ -653,6 +656,11 @@ export const TravelPlanView = memo(function TravelPlanView({
                         Rehab
                       </span>
                     )}
+                    {(trip.waitMinutes ?? 0) > 0 && (
+                      <span className="font-mono-num rounded bg-[#fbbf24]/15 px-1.5 py-0.5 text-[10px] font-medium text-[#fbbf24]">
+                        Wait {formatDurationShort(trip.waitMinutes!)}
+                      </span>
+                    )}
                   </div>
                   <div className="font-mono-num shrink-0 text-right">
                     <div className={trip.profit > 0 ? 'text-[14px] font-semibold text-[#4ade80]' : 'text-[13px] text-[#7c8596]'}>
@@ -818,6 +826,11 @@ export const TravelPlanView = memo(function TravelPlanView({
                       {trip.isRehab && (
                         <span className="rounded bg-[#f87171]/15 px-1.5 py-0.5 text-[11px] font-medium text-[#fca5a5]">
                           Rehab
+                        </span>
+                      )}
+                      {(trip.waitMinutes ?? 0) > 0 && (
+                        <span className="font-mono-num rounded bg-[#fbbf24]/15 px-1.5 py-0.5 text-[11px] font-medium text-[#fbbf24]">
+                          Wait {formatDurationShort(trip.waitMinutes!)}
                         </span>
                       )}
                       {trip.isOneWayEnd && (

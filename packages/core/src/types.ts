@@ -231,6 +231,7 @@ export interface PlannerSettings {
   autoShiftHours: number;
   preferredEndLocation: EndLocation;
   respectAbroadStock: boolean;
+  allowPausesForRestock: boolean;
   rehabTrip: boolean;
   returnBefore: Record<ReturnBeforeKey, ReturnBeforeRule>;
   wasteEnergyLimit: number | null;
@@ -299,6 +300,8 @@ export interface PlannedTrip {
   departAt: string;
   landAbroadAt: string | null;
   returnAt: string | null;
+  /** Minutes spent waiting in Torn before departing for a restock (only set when > 0). */
+  waitMinutes?: number;
   oneWayMinutes: number;
   durationMinutes: number;
   bctCost: number;
