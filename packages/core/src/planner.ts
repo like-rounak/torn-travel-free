@@ -1668,9 +1668,13 @@ export function generateTravelPlan(
         currentMs: number,
         oneWay: number,
         timeLeft: number,
+        maxWaitOverride?: number,
       ): number[] => {
         if (!allowPauses) return [];
-        const maxWait = Math.min(maxPauseMin, timeLeft - oneWay);
+        const maxWait =
+          maxWaitOverride !== undefined
+            ? Math.min(maxPauseMin, maxWaitOverride)
+            : Math.min(maxPauseMin, timeLeft - oneWay);
         if (maxWait < 1) return [];
         // Guard against Torn's -3% fast-flight variance + target p80 cooldown when learned
         // so paused trips clear the Conservative ≥75% probability bar rather than coin-flipping at p50.
@@ -1860,7 +1864,9 @@ export function generateTravelPlan(
         nextBeam.sort((a, b) => {
           const sa = a.totalProfit + (totalMinutes - a.offset) * bestRate * 0.55;
           const sb = b.totalProfit + (totalMinutes - b.offset) * bestRate * 0.55;
-          return sb - sa;
+          if (sb !== sa) return sb - sa;
+          if (a.totalWaitMin !== b.totalWaitMin) return a.totalWaitMin - b.totalWaitMin;
+          return b.totalProfit - a.totalProfit;
         });
         beam = nextBeam.slice(0, beamWidth);
       }
@@ -1872,7 +1878,287 @@ export function generateTravelPlan(
         return b.offset - a.offset;
       });
 
-      for (const t of completed[0]?.trips ?? []) {
+      const winningTrips = completed[0]?.trips ?? [];
+
+      // Post-pass: fill any idle pause window (waitMinutes >= shortest enabled RT) with profitable
+      // short round trips without shifting the paused trip's departure timestamp or cannibalizing
+      // stock / Torn City daily buy cap reserved for later trips in the plan.
+      const rtByCountry = new Map<CountryCode, { oneWay: number; rt: number }>();
+      for (const cc of enabledCodes) {
+        const oneWay = getOneWayFlightMinutes(cc, settings.travelMethod, settings.mailingBook);
+        rtByCountry.set(cc, { oneWay, rt: oneWay * 2 + transferMin });
+      }
+      const minRt = Math.min(...[...rtByCountry.values()].map((v) => v.rt));
+      const allTripsForCity = [...winningTrips];
+      let globalCityBuyLeft = initialCityBuyLeft;
+      if (twoWayEnabled) {
+        for (const t of allTripsForCity) {
+          const used = (t.outboundItems ?? []).reduce(
+            (s, item) => s + (item.buySource === 'city_buy' ? item.qty : 0),
+            0,
+          );
+          globalCityBuyLeft = Math.max(0, globalCityBuyLeft - used);
+        }
+      }
+
+      const replaceWaitNote = (note: string | null, newWaitMin: number): string | null => {
+        const parts = (note ?? '')
+          .split(' · ')
+          .map((s) => s.trim())
+          .filter((s) => s.length > 0 && !/^Wait \d+m for restock$/.test(s));
+        if (newWaitMin > 0) parts.unshift(`Wait ${newWaitMin}m for restock`);
+        return parts.length > 0 ? parts.join(' · ') : null;
+      };
+
+      const leavesLaterTripsValid = (
+        laterTrips: PlannedTrip[],
+        baseConsumed: Map<string, number>,
+        extraConsumed: Map<string, number>,
+      ): boolean => {
+        const running = new Map<string, number>(baseConsumed);
+        for (const [k, qty] of extraConsumed) {
+          running.set(k, (running.get(k) ?? 0) + qty);
+        }
+        for (const later of laterTrips) {
+          if (!later.countryCode || later.currentPhase === 'returning') continue;
+          const group = enabledCountryGroups.get(later.countryCode);
+          if (!group) continue;
+          const landMs = later.landAbroadAt ? Date.parse(later.landAbroadAt) : Date.parse(later.departAt);
+          for (const bi of later.items) {
+            const k = `${later.countryCode}:${bi.itemId}`;
+            if ((extraConsumed.get(k) ?? 0) > 0) {
+              const ev = group.find((e) => e.item.item_id === bi.itemId);
+              if (!ev) return false;
+              const used = running.get(k) ?? 0;
+              const targetQty = Math.max(
+                1,
+                ev.item.stock > 0 ? Math.min(ev.effectiveCapacity, ev.item.stock) : ev.effectiveCapacity,
+              );
+              const dist = predictStockDistributionAtTime(
+                ev.item,
+                landMs,
+                ev.oneWayMinutes,
+                nowMs,
+                targetQty,
+                demandProfile,
+              );
+              const remaining = Math.max(0, dist.stock - used);
+              if (minStockOnLanding > 0 && remaining < minStockOnLanding) return false;
+              const safe = Math.min(dist.stock, dist.worstCaseStock > 0 ? dist.worstCaseStock : dist.stock);
+              if (safe - used < bi.qty) return false;
+            }
+            running.set(k, (running.get(k) ?? 0) + bi.qty);
+          }
+        }
+        return true;
+      };
+
+      interface GapNode {
+        offsetMin: number;
+        totalProfit: number;
+        totalWaitMin: number;
+        added: Map<string, number>;
+        cityUsed: number;
+        trips: PlannedTrip[];
+      }
+
+      const solvePauseGap = (
+        gapStartMs: number,
+        gapDuration: number,
+        baseConsumed: Map<string, number>,
+        laterTrips: PlannedTrip[],
+        cityBuyCap: number,
+      ): GapNode | null => {
+        if (!allowPauses || gapDuration < minRt) return null;
+        const maxDepth = Math.min(12, Math.floor(gapDuration / minRt));
+        const gapBeamWidth = 8;
+        let gBeam: GapNode[] = [
+          { offsetMin: 0, totalProfit: 0, totalWaitMin: 0, added: new Map(), cityUsed: 0, trips: [] },
+        ];
+        const gDone: GapNode[] = [];
+
+        for (let depth = 0; depth < maxDepth && gBeam.length > 0; depth++) {
+          const nextG: GapNode[] = [];
+          for (const g of gBeam) {
+            const rem = gapDuration - g.offsetMin;
+            if (rem < minRt) {
+              gDone.push(g);
+              continue;
+            }
+            const curMs = gapStartMs + g.offsetMin * 60_000;
+            let expanded = false;
+
+            const mergedConsumed = new Map<string, number>(baseConsumed);
+            for (const [k, qty] of g.added) {
+              mergedConsumed.set(k, (mergedConsumed.get(k) ?? 0) + qty);
+            }
+
+            for (const cc of enabledCodes) {
+              const timing = rtByCountry.get(cc)!;
+              if (timing.rt > rem) continue;
+              const group = enabledCountryGroups.get(cc) ?? [];
+              const outbound = solveOutboundIfEnabled(
+                cc,
+                regularCashLimit,
+                bctPrice,
+                Math.max(0, cityBuyCap - g.cityUsed),
+              );
+              const bagCash = cashAfterOutbound(regularCashLimit, bctPrice, outbound);
+              const slack = rem - timing.rt;
+
+              // Prefer departing immediately (delay = 0) so any leftover slack pads the target trip;
+              // fall back to restock-aligned delays inside slack only if delay = 0 is unprofitable.
+              const evalAtDelay = (delay: number): { bag: SolvedBag; netProfit: number; departMs: number; landMs: number } | null => {
+                const departMs = curMs + delay * 60_000;
+                const landMs = departMs + timing.oneWay * 60_000;
+                const bag = solveCountryBag(
+                  makeBagCandidates(
+                    group,
+                    true,
+                    landMs,
+                    nowMs,
+                    mergedConsumed,
+                    false,
+                    minProb,
+                    demandProfile,
+                    minStockOnLanding,
+                  ),
+                  futureBagSettings,
+                  bagCash,
+                );
+                const netProfit = (outbound?.profit ?? 0) + bag.grossProfit - bctPrice;
+                if ((bag.totalQty <= 0 && (outbound?.totalQty ?? 0) <= 0) || netProfit <= 0) return null;
+                return { bag, netProfit, departMs, landMs };
+              };
+
+              let picked = evalAtDelay(0);
+              let pickedDelay = 0;
+              if (!picked && slack >= 1) {
+                const restockDelays = getRestockWaitCandidates(group, curMs, timing.oneWay, rem, slack).slice(0, 2);
+                for (const d of restockDelays) {
+                  const cand = evalAtDelay(d);
+                  if (cand && (!picked || cand.netProfit > picked.netProfit)) {
+                    picked = cand;
+                    pickedDelay = d;
+                  }
+                }
+              }
+              if (!picked) continue;
+
+              const nextAdded = new Map(g.added);
+              for (const bi of picked.bag.items) {
+                const k = `${cc}:${bi.itemId}`;
+                nextAdded.set(k, (nextAdded.get(k) ?? 0) + bi.qty);
+              }
+              if (!leavesLaterTripsValid(laterTrips, baseConsumed, nextAdded)) continue;
+
+              expanded = true;
+              const pauseNote = pickedDelay > 0 ? `Wait ${pickedDelay}m for restock` : null;
+              const loadNote =
+                picked.bag.items.length > 1 ? `Mixed load (${picked.bag.items.length} items)` : null;
+              const fillerTrip = toPlannedTrip({
+                tripNumber: 0,
+                countryCode: cc,
+                bag: picked.bag,
+                outbound,
+                departMs: picked.departMs,
+                landMs: picked.landMs,
+                returnMs: picked.departMs + timing.oneWay * 2 * 60_000,
+                waitMinutes: pickedDelay,
+                oneWayMinutes: timing.oneWay,
+                durationMinutes: timing.rt,
+                bctCost: bctPrice,
+                isCurrentTrip: false,
+                currentPhase: null,
+                isRehab: false,
+                isOneWayEnd: false,
+                note: [pauseNote, loadNote].filter(Boolean).join(' · ') || null,
+              });
+              nextG.push({
+                offsetMin: g.offsetMin + pickedDelay + timing.rt,
+                totalProfit: g.totalProfit + picked.netProfit,
+                totalWaitMin: g.totalWaitMin + pickedDelay,
+                added: nextAdded,
+                cityUsed: g.cityUsed + (outbound?.cityQtyUsed ?? 0),
+                trips: [...g.trips, fillerTrip],
+              });
+            }
+            if (!expanded && g.trips.length > 0) gDone.push(g);
+          }
+          nextG.sort((a, b) => {
+            if (b.totalProfit !== a.totalProfit) return b.totalProfit - a.totalProfit;
+            if (a.totalWaitMin !== b.totalWaitMin) return a.totalWaitMin - b.totalWaitMin;
+            return a.offsetMin - b.offsetMin;
+          });
+          gBeam = nextG.slice(0, gapBeamWidth);
+        }
+
+        for (const g of gBeam) {
+          if (g.trips.length > 0) gDone.push(g);
+        }
+        gDone.sort((a, b) => {
+          if (b.totalProfit !== a.totalProfit) return b.totalProfit - a.totalProfit;
+          if (a.totalWaitMin !== b.totalWaitMin) return a.totalWaitMin - b.totalWaitMin;
+          return b.offsetMin - a.offsetMin;
+        });
+        return gDone[0]?.trips.length ? gDone[0] : null;
+      };
+
+      const filledTrips: PlannedTrip[] = [];
+      const consumedSoFar = new Map<string, number>(initialConsumed);
+      const minWindowStartMs = startMs + startOffset * 60_000;
+
+      for (let i = 0; i < winningTrips.length; i++) {
+        const anchor = winningTrips[i];
+        const origWait = anchor.waitMinutes ?? 0;
+        let updatedAnchor: PlannedTrip = anchor;
+
+        if (allowPauses && origWait >= minRt) {
+          const gapEndMs = Date.parse(anchor.departAt);
+          const prevTrip = filledTrips[filledTrips.length - 1] ?? trips[trips.length - 1];
+          const prevReadyMs = prevTrip?.returnAt
+            ? Date.parse(prevTrip.returnAt) + transferMin * 60_000
+            : minWindowStartMs;
+          const gapStartMs = Math.max(minWindowStartMs, prevReadyMs, gapEndMs - origWait * 60_000);
+          const effectiveGap = Math.floor((gapEndMs - gapStartMs) / 60_000);
+
+          if (effectiveGap >= minRt) {
+            const bestGap = solvePauseGap(
+              gapStartMs,
+              effectiveGap,
+              consumedSoFar,
+              winningTrips.slice(i),
+              globalCityBuyLeft,
+            );
+            if (bestGap) {
+              for (const ft of bestGap.trips) {
+                filledTrips.push(ft);
+              }
+              for (const [k, qty] of bestGap.added) {
+                consumedSoFar.set(k, (consumedSoFar.get(k) ?? 0) + qty);
+              }
+              globalCityBuyLeft = Math.max(0, globalCityBuyLeft - bestGap.cityUsed);
+              const leftoverWait = Math.max(0, effectiveGap - bestGap.offsetMin);
+              const { waitMinutes: _oldWait, ...anchorRest } = anchor;
+              updatedAnchor = {
+                ...anchorRest,
+                ...(leftoverWait > 0 ? { waitMinutes: leftoverWait } : {}),
+                note: replaceWaitNote(anchor.note, leftoverWait),
+              };
+            }
+          }
+        }
+
+        filledTrips.push(updatedAnchor);
+        if (updatedAnchor.countryCode && updatedAnchor.currentPhase !== 'returning') {
+          for (const bi of updatedAnchor.items) {
+            const k = `${updatedAnchor.countryCode}:${bi.itemId}`;
+            consumedSoFar.set(k, (consumedSoFar.get(k) ?? 0) + bi.qty);
+          }
+        }
+      }
+
+      for (const t of filledTrips) {
         trips.push({ ...t, tripNumber: trips.length + 1 });
       }
     }

@@ -832,4 +832,175 @@ describe('outbound blacklist & fly-with-cash slider caps ($0 to ∞)', () => {
       }
     }
   });
+
+  it('fills long pauses with profitable nearby round trips and protects BCT, stock & city buy limits', () => {
+    const countries = [
+      { cc: 'mex' as const, name: 'Mexico', tier: 1 as const, s: 24, a: 17, p: 12, b: 7, id: 258, profit: 5_000 },
+      { cc: 'cay' as const, name: 'Cayman Islands', tier: 1 as const, s: 33, a: 23, p: 17, b: 10, id: 618, profit: 8_000 },
+      { cc: 'can' as const, name: 'Canada', tier: 1 as const, s: 39, a: 27, p: 19, b: 12, id: 261, profit: 22_000 },
+      { cc: 'haw' as const, name: 'Hawaii', tier: 2 as const, s: 127, a: 89, p: 63, b: 38, id: 264, profit: 14_000 },
+      { cc: 'uni' as const, name: 'United Kingdom', tier: 2 as const, s: 151, a: 106, p: 76, b: 45, id: 266, profit: 18_000 },
+      { cc: 'arg' as const, name: 'Argentina', tier: 2 as const, s: 158, a: 111, p: 79, b: 47, id: 269, profit: 16_000 },
+      { cc: 'swi' as const, name: 'Switzerland', tier: 2 as const, s: 166, a: 116, p: 83, b: 50, id: 273, profit: 20_000 },
+      { cc: 'chi' as const, name: 'China', tier: 3 as const, s: 229, a: 160, p: 115, b: 69, id: 274, profit: 21_000 },
+      { cc: 'uae' as const, name: 'United Arab Emirates', tier: 3 as const, s: 257, a: 180, p: 129, b: 77, id: 384, profit: 23_000 },
+      { cc: 'sou' as const, name: 'South Africa', tier: 3 as const, s: 281, a: 197, p: 141, b: 85, id: 281, profit: 24_000 },
+    ];
+    const makeAll = (japWaveOffsetMin: number, mexStock = 4000, mexRestockOffsetMin: number | null = null): TravelMarketItem[] => [
+      ...countries.map((c) =>
+        makeItem({
+          country_code: c.cc,
+          country_name: c.name,
+          country_short_name: c.name,
+          country_tier: c.tier,
+          standard_min: c.s,
+          airstrip_min: c.a,
+          private_min: c.p,
+          business_min: c.b,
+          item_id: c.id,
+          item_name: `Item ${c.id}`,
+          category: 'plushie',
+          stock: c.cc === 'mex' && mexRestockOffsetMin !== null ? 0 : c.cc === 'mex' ? mexStock : 4000,
+          cost: 1000,
+          market_price: 1000 + c.profit,
+          avg_drain_per_min: c.cc === 'mex' && mexRestockOffsetMin !== null ? 2 : 0,
+          avg_restock_qty: c.cc === 'mex' && mexRestockOffsetMin !== null ? 2000 : null,
+          avg_restock_interval_min: c.cc === 'mex' && mexRestockOffsetMin !== null ? 180 : null,
+          predicted_next_restock_at:
+            c.cc === 'mex' && mexRestockOffsetMin !== null
+              ? new Date(NOW + mexRestockOffsetMin * 60_000).toISOString()
+              : null,
+        }),
+      ),
+      makeItem({
+        country_code: 'jap',
+        country_name: 'Japan',
+        country_short_name: 'Japan',
+        country_tier: 3,
+        standard_min: 213,
+        airstrip_min: 149,
+        private_min: 107,
+        business_min: 64,
+        item_id: 206,
+        item_name: 'Xanax',
+        category: 'drug',
+        stock: 0,
+        cost: 700_000,
+        market_price: 873_000,
+        avg_drain_per_min: 100,
+        avg_restock_qty: 2200,
+        avg_restock_interval_min: 390,
+        predicted_next_restock_at: new Date(NOW + (japWaveOffsetMin + 149) * 60_000).toISOString(),
+      }),
+    ];
+
+    // 1. 11-country Airstrip plan leaves zero pauses >= 36m (Mexico RT)
+    const crowded = generateTravelPlan(
+      makeAll(66),
+      {
+        ...DEFAULT_PLANNER_SETTINGS,
+        capacity: 29,
+        bagMode: 'single',
+        travelMethod: 'airstrip',
+        autoShiftHours: 12,
+        preferredEndLocation: 'abroad',
+        enabledCountries: [...countries.map((c) => c.cc), 'jap'],
+        respectAbroadStock: true,
+        minStockOnLanding: 1000,
+        allowPausesForRestock: true,
+      },
+      NOW,
+    );
+    for (const t of crowded.trips) {
+      expect(t.waitMinutes ?? 0).toBeLessThan(36);
+    }
+
+    // 2. BETA mode with crowded 11-country + city_buy catalog keeps city buys within cap
+    const cityCatalog = countries.slice(0, 3).map((c) => ({
+      country_code: c.cc,
+      country_name: c.name,
+      item_id: 1000 + c.id,
+      item_name: `CityItem ${c.id}`,
+      category: 'other' as const,
+      shop_name: 'General Store',
+      is_black_market: false,
+      shop_buy_price: 10_000,
+      static_sell_price: 15_000,
+      live_cost: null,
+      live_stock: null,
+      market_price: 20_000,
+      bazaar_average: 20_000,
+      lowest_price: 20_000,
+      city_buy_price: 10_000,
+      city_buy_shop_name: 'Bits n Bobs',
+      market_updated_at: null,
+      bazaar_updated_at: null,
+      catalog_updated_at: new Date(NOW).toISOString(),
+    }));
+    const betaPlan = generateTravelPlan(
+      makeAll(66),
+      {
+        ...DEFAULT_PLANNER_SETTINGS,
+        capacity: 29,
+        bagMode: 'single',
+        travelMethod: 'airstrip',
+        autoShiftHours: 12,
+        preferredEndLocation: 'abroad',
+        enabledCountries: [...countries.map((c) => c.cc), 'jap'],
+        respectAbroadStock: true,
+        minStockOnLanding: 1000,
+        allowPausesForRestock: true,
+      },
+      NOW,
+      { foreignCatalog: cityCatalog, outboundBuySource: 'city_buy', respectCityBuyCap: true },
+    );
+    const totalCityUsed = betaPlan.trips.reduce(
+      (s, t) => s + (t.outboundItems ?? []).reduce((a, i) => a + (i.buySource === 'city_buy' ? i.qty : 0), 0),
+      0,
+    );
+    expect(totalCityUsed).toBeLessThanOrEqual(100);
+
+    // 3. Restock-aligned filler inside a pause + no overlapping departures
+    const delayed = generateTravelPlan(
+      makeAll(66, 0, 27),
+      {
+        ...DEFAULT_PLANNER_SETTINGS,
+        capacity: 29,
+        bagMode: 'single',
+        travelMethod: 'airstrip',
+        autoShiftHours: 8,
+        preferredEndLocation: 'abroad',
+        enabledCountries: ['mex', 'jap'],
+        respectAbroadStock: true,
+        minStockOnLanding: 1000,
+        allowPausesForRestock: true,
+      },
+      NOW,
+    );
+    expect(delayed.trips[0]?.countryCode).toBe('mex');
+    for (let i = 1; i < delayed.trips.length; i++) {
+      const prevEnd = Date.parse(delayed.trips[i - 1].returnAt!) + 2 * 60_000;
+      expect(Date.parse(delayed.trips[i].departAt)).toBeGreaterThanOrEqual(prevEnd);
+    }
+
+    // 4. BCT cost skips unprofitable filler
+    const bctSkipped = generateTravelPlan(
+      makeAll(60),
+      {
+        ...DEFAULT_PLANNER_SETTINGS,
+        capacity: 29,
+        bagMode: 'single',
+        travelMethod: 'business',
+        deductBctCost: true,
+        autoShiftHours: 4,
+        preferredEndLocation: 'abroad',
+        enabledCountries: ['mex', 'jap'],
+        respectAbroadStock: true,
+        minStockOnLanding: 1000,
+        allowPausesForRestock: true,
+      },
+      NOW,
+    );
+    expect(bctSkipped.trips.filter((t) => t.countryCode === 'mex')).toHaveLength(0);
+  });
 });

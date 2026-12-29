@@ -994,6 +994,492 @@ describe('pause for next trip restock', () => {
     assert.equal(ignoreStock.trips[0]?.items[0]?.itemId, 274);
     assert.equal(ignoreStock.trips[0]?.waitMinutes ?? 0, 0);
   });
+
+  it('fills long pauses before a razor-sharp restock wave with the best nearby round trip without moving the target departure', () => {
+    // Mirrors Airstrip setup & screenshot's razor-sharp Xanax spike:
+    // Japan Xanax restocks to 2,200 and drains at 100/min (hits <1,000 in just 12m!), locking Japan's departure.
+    // Mexico RT=36m, Canada RT=56m, Japan RT=300m (transfer=2m).
+    const fillerItems: TravelMarketItem[] = [
+      makeItem({
+        country_code: 'jap',
+        country_name: 'Japan',
+        country_short_name: 'Japan',
+        country_tier: 3,
+        standard_min: 213,
+        airstrip_min: 149,
+        private_min: 107,
+        business_min: 64,
+        item_id: 206,
+        item_name: 'Xanax',
+        category: 'drug',
+        stock: 0,
+        cost: 700_000,
+        market_price: 873_000, // ~$173K unit profit -> ~$5.02M for 29 items
+        avg_drain_per_min: 100,
+        avg_restock_qty: 2200,
+        avg_restock_interval_min: 300,
+        predicted_next_restock_at: new Date(now + (66 + 149) * 60_000).toISOString(),
+      }),
+      makeItem({
+        country_code: 'mex',
+        country_name: 'Mexico',
+        country_short_name: 'Mexico',
+        country_tier: 1,
+        standard_min: 24,
+        airstrip_min: 17,
+        private_min: 12,
+        business_min: 7,
+        item_id: 258,
+        item_name: 'Jaguar Plushie',
+        category: 'plushie',
+        stock: 2000,
+        cost: 10_000,
+        market_price: 15_000, // $145K for 29
+      }),
+      makeItem({
+        country_code: 'can',
+        country_name: 'Canada',
+        country_short_name: 'Canada',
+        country_tier: 1,
+        standard_min: 39,
+        airstrip_min: 27,
+        private_min: 19,
+        business_min: 12,
+        item_id: 261,
+        item_name: 'Wolverine Plushie',
+        category: 'plushie',
+        stock: 2000,
+        cost: 30,
+        market_price: 22_030, // $638K for 29 (beats Mexico inside 66m gap!)
+      }),
+    ];
+
+    // Baseline with only Japan enabled: waits >60m before departing for Japan
+    const japOnly = generateTravelPlan(
+      fillerItems,
+      {
+        ...DEFAULT_PLANNER_SETTINGS,
+        capacity: 29,
+        bagMode: 'single',
+        travelMethod: 'airstrip',
+        autoShiftHours: 8,
+        preferredEndLocation: 'abroad',
+        enabledCountries: ['jap'],
+        respectAbroadStock: true,
+        minStockOnLanding: 1000,
+        allowPausesForRestock: true,
+      },
+      now,
+    );
+    const japOnlyTrip = japOnly.trips.find((t) => t.countryCode === 'jap')!;
+    assert.ok(japOnlyTrip && (japOnlyTrip.waitMinutes ?? 0) >= 66);
+    const expectedJapDepart = japOnlyTrip.departAt;
+    const expectedJapLand = japOnlyTrip.landAbroadAt;
+
+    // With Mexico & Canada enabled: Canada (56m, $638K) fills the >=66m pause, shrinking Japan's wait by 56m!
+    const withFillers = generateTravelPlan(
+      fillerItems,
+      {
+        ...DEFAULT_PLANNER_SETTINGS,
+        capacity: 29,
+        bagMode: 'single',
+        travelMethod: 'airstrip',
+        autoShiftHours: 8,
+        preferredEndLocation: 'abroad',
+        enabledCountries: ['mex', 'can', 'jap'],
+        respectAbroadStock: true,
+        minStockOnLanding: 1000,
+        allowPausesForRestock: true,
+      },
+      now,
+    );
+    const japAfter = withFillers.trips.find((t) => t.countryCode === 'jap')!;
+    assert.ok(japAfter);
+    assert.equal(japAfter.departAt, expectedJapDepart);
+    assert.equal(japAfter.landAbroadAt, expectedJapLand);
+    assert.equal(japAfter.waitMinutes, (japOnlyTrip.waitMinutes ?? 0) - 56);
+    assert.equal(withFillers.trips[0]?.countryCode, 'can');
+    assert.ok(withFillers.summary.totalProfit > japOnly.summary.totalProfit);
+    // Trips stay sequentially numbered and non-overlapping
+    for (let i = 0; i < withFillers.trips.length; i++) {
+      assert.equal(withFillers.trips[i].tripNumber, i + 1);
+      if (i > 0) {
+        const prevEnd = Date.parse(withFillers.trips[i - 1].returnAt!) + 2 * 60_000;
+        const curStart = Date.parse(withFillers.trips[i].departAt);
+        assert.ok(curStart >= prevEnd, `trip ${i + 1} overlapped trip ${i}`);
+      }
+    }
+  });
+
+  it('chains multiple short trips inside a longer pause when 2x short beats 1x medium', () => {
+    const chainItems: TravelMarketItem[] = [
+      makeItem({
+        country_code: 'jap',
+        country_name: 'Japan',
+        country_short_name: 'Japan',
+        country_tier: 3,
+        standard_min: 213,
+        airstrip_min: 149,
+        private_min: 107,
+        business_min: 64,
+        item_id: 206,
+        item_name: 'Xanax',
+        category: 'drug',
+        stock: 0,
+        cost: 700_000,
+        market_price: 873_000,
+        avg_drain_per_min: 100,
+        avg_restock_qty: 1600,
+        avg_restock_interval_min: 300,
+        predicted_next_restock_at: new Date(now + (80 + 149) * 60_000).toISOString(),
+      }),
+      makeItem({
+        country_code: 'mex',
+        country_name: 'Mexico',
+        country_short_name: 'Mexico',
+        country_tier: 1,
+        standard_min: 24,
+        airstrip_min: 17,
+        private_min: 12,
+        business_min: 7,
+        item_id: 258,
+        item_name: 'Jaguar Plushie',
+        category: 'plushie',
+        stock: 5000,
+        cost: 10_000,
+        market_price: 25_000, // $435K per trip -> 2x = $870K in 72m!
+      }),
+      makeItem({
+        country_code: 'can',
+        country_name: 'Canada',
+        country_short_name: 'Canada',
+        country_tier: 1,
+        standard_min: 39,
+        airstrip_min: 27,
+        private_min: 19,
+        business_min: 12,
+        item_id: 261,
+        item_name: 'Wolverine Plushie',
+        category: 'plushie',
+        stock: 5000,
+        cost: 30,
+        market_price: 20_030, // $580K once in 56m (< $870K); mex+can=92m misses 86m cutoff!
+      }),
+    ];
+
+    const plan = generateTravelPlan(
+      chainItems,
+      {
+        ...DEFAULT_PLANNER_SETTINGS,
+        capacity: 29,
+        bagMode: 'single',
+        travelMethod: 'airstrip',
+        autoShiftHours: 8,
+        preferredEndLocation: 'abroad',
+        enabledCountries: ['mex', 'can', 'jap'],
+        respectAbroadStock: true,
+        minStockOnLanding: 1000,
+        allowPausesForRestock: true,
+      },
+      now,
+    );
+    const japIdx = plan.trips.findIndex((t) => t.countryCode === 'jap');
+    assert.ok(japIdx >= 2, `expected 2 Mexico fillers before Japan, got ${JSON.stringify(plan.trips.map((t) => t.countryCode))}`);
+    const mexCountBeforeJap = plan.trips.slice(0, japIdx).filter((t) => t.countryCode === 'mex').length;
+    assert.equal(mexCountBeforeJap, 2);
+  });
+
+  it('skips unprofitable fillers when BCT cost exceeds short-trip profit and protects later trip stock', () => {
+    const bctItems: TravelMarketItem[] = [
+      makeItem({
+        country_code: 'jap',
+        country_name: 'Japan',
+        country_short_name: 'Japan',
+        country_tier: 3,
+        standard_min: 213,
+        airstrip_min: 149,
+        private_min: 107,
+        business_min: 64,
+        item_id: 206,
+        item_name: 'Xanax',
+        category: 'drug',
+        stock: 0,
+        cost: 700_000,
+        market_price: 1_200_000, // Huge margin clears BCT
+        avg_drain_per_min: 100,
+        avg_restock_qty: 2200,
+        avg_restock_interval_min: 300,
+        predicted_next_restock_at: new Date(now + (60 + 64) * 60_000).toISOString(),
+      }),
+      makeItem({
+        country_code: 'mex',
+        country_name: 'Mexico',
+        country_short_name: 'Mexico',
+        country_tier: 1,
+        standard_min: 24,
+        airstrip_min: 17,
+        private_min: 12,
+        business_min: 7,
+        item_id: 258,
+        item_name: 'Jaguar Plushie',
+        category: 'plushie',
+        stock: 2000,
+        cost: 10_000,
+        market_price: 15_000, // $145K < $6.18M BCT -> MUST NOT fly filler for a loss!
+      }),
+    ];
+
+    const bctPlan = generateTravelPlan(
+      bctItems,
+      {
+        ...DEFAULT_PLANNER_SETTINGS,
+        capacity: 29,
+        bagMode: 'single',
+        travelMethod: 'business',
+        deductBctCost: true,
+        autoShiftHours: 4,
+        preferredEndLocation: 'abroad',
+        enabledCountries: ['mex', 'jap'],
+        respectAbroadStock: true,
+        minStockOnLanding: 1000,
+        allowPausesForRestock: true,
+      },
+      now,
+    );
+    assert.equal(bctPlan.trips.filter((t) => t.countryCode === 'mex').length, 0);
+    assert.equal(bctPlan.trips[0]?.countryCode, 'jap');
+    assert.ok((bctPlan.trips[0]?.waitMinutes ?? 0) >= 60);
+  });
+
+  it('fills a 38m Airstrip gap with Mexico (36m) leaving 2m wait while preserving target landing time', () => {
+    const narrowGapItems: TravelMarketItem[] = [
+      makeItem({
+        country_code: 'jap',
+        country_name: 'Japan',
+        country_short_name: 'Japan',
+        country_tier: 3,
+        standard_min: 213,
+        airstrip_min: 149,
+        private_min: 107,
+        business_min: 64,
+        item_id: 206,
+        item_name: 'Xanax',
+        category: 'drug',
+        stock: 0,
+        cost: 700_000,
+        market_price: 873_000,
+        avg_drain_per_min: 100,
+        avg_restock_qty: 2200,
+        avg_restock_interval_min: 300,
+        // Nominal 33m + 5m -3% fast-flight buffer = 38m wait before Japan!
+        predicted_next_restock_at: new Date(now + (33 + 149) * 60_000).toISOString(),
+      }),
+      makeItem({
+        country_code: 'mex',
+        country_name: 'Mexico',
+        country_short_name: 'Mexico',
+        country_tier: 1,
+        standard_min: 24,
+        airstrip_min: 17,
+        private_min: 12,
+        business_min: 7,
+        item_id: 258,
+        item_name: 'Jaguar Plushie',
+        category: 'plushie',
+        stock: 2000,
+        cost: 10_000,
+        market_price: 15_000,
+      }),
+    ];
+
+    const japOnly = generateTravelPlan(
+      narrowGapItems,
+      {
+        ...DEFAULT_PLANNER_SETTINGS,
+        capacity: 29,
+        bagMode: 'single',
+        travelMethod: 'airstrip',
+        autoShiftHours: 6,
+        preferredEndLocation: 'abroad',
+        enabledCountries: ['jap'],
+        respectAbroadStock: true,
+        minStockOnLanding: 1000,
+        allowPausesForRestock: true,
+      },
+      now,
+    );
+    const japOnlyWait = japOnly.trips[0]?.waitMinutes ?? 0;
+    assert.ok(japOnlyWait >= 36 && japOnlyWait <= 40, `expected ~38m wait, got ${japOnlyWait}`);
+
+    const withMex = generateTravelPlan(
+      narrowGapItems,
+      {
+        ...DEFAULT_PLANNER_SETTINGS,
+        capacity: 29,
+        bagMode: 'single',
+        travelMethod: 'airstrip',
+        autoShiftHours: 6,
+        preferredEndLocation: 'abroad',
+        enabledCountries: ['mex', 'jap'],
+        respectAbroadStock: true,
+        minStockOnLanding: 1000,
+        allowPausesForRestock: true,
+      },
+      now,
+    );
+    assert.equal(withMex.trips[0]?.countryCode, 'mex');
+    assert.equal(withMex.trips[1]?.countryCode, 'jap');
+    assert.ok((withMex.trips[1]?.waitMinutes ?? 0) <= japOnlyWait - 36);
+    assert.ok(withMex.summary.totalProfit > japOnly.summary.totalProfit);
+    assert.ok(Date.parse(withMex.trips[1]!.departAt) >= Date.parse(withMex.trips[0]!.returnAt!) + 2 * 60_000);
+  });
+
+  it('eliminates long pauses (>= minRT) across an 11-country Airstrip schedule like the reported timeline', () => {
+    // All 11 countries active so beam search is genuinely crowded and the post-pass must catch leftover gaps.
+    const countries = [
+      { cc: 'mex' as const, name: 'Mexico', tier: 1 as const, s: 24, a: 17, p: 12, b: 7, id: 258, profit: 5_000 },
+      { cc: 'cay' as const, name: 'Cayman Islands', tier: 1 as const, s: 33, a: 23, p: 17, b: 10, id: 618, profit: 8_000 },
+      { cc: 'can' as const, name: 'Canada', tier: 1 as const, s: 39, a: 27, p: 19, b: 12, id: 261, profit: 22_000 },
+      { cc: 'haw' as const, name: 'Hawaii', tier: 2 as const, s: 127, a: 89, p: 63, b: 38, id: 264, profit: 14_000 },
+      { cc: 'uni' as const, name: 'United Kingdom', tier: 2 as const, s: 151, a: 106, p: 76, b: 45, id: 266, profit: 18_000 },
+      { cc: 'arg' as const, name: 'Argentina', tier: 2 as const, s: 158, a: 111, p: 79, b: 47, id: 269, profit: 16_000 },
+      { cc: 'swi' as const, name: 'Switzerland', tier: 2 as const, s: 166, a: 116, p: 83, b: 50, id: 273, profit: 20_000 },
+      { cc: 'chi' as const, name: 'China', tier: 3 as const, s: 229, a: 160, p: 115, b: 69, id: 274, profit: 21_000 },
+      { cc: 'uae' as const, name: 'United Arab Emirates', tier: 3 as const, s: 257, a: 180, p: 129, b: 77, id: 384, profit: 23_000 },
+      { cc: 'sou' as const, name: 'South Africa', tier: 3 as const, s: 281, a: 197, p: 141, b: 85, id: 281, profit: 24_000 },
+    ];
+    const market: TravelMarketItem[] = [
+      ...countries.map((c) =>
+        makeItem({
+          country_code: c.cc,
+          country_name: c.name,
+          country_short_name: c.name,
+          country_tier: c.tier,
+          standard_min: c.s,
+          airstrip_min: c.a,
+          private_min: c.p,
+          business_min: c.b,
+          item_id: c.id,
+          item_name: `Item ${c.id}`,
+          category: 'plushie',
+          stock: 4000,
+          cost: 1000,
+          market_price: 1000 + c.profit,
+        }),
+      ),
+      makeItem({
+        country_code: 'jap',
+        country_name: 'Japan',
+        country_short_name: 'Japan',
+        country_tier: 3,
+        standard_min: 213,
+        airstrip_min: 149,
+        private_min: 107,
+        business_min: 64,
+        item_id: 206,
+        item_name: 'Xanax',
+        category: 'drug',
+        stock: 0,
+        cost: 700_000,
+        market_price: 873_000,
+        avg_drain_per_min: 100,
+        avg_restock_qty: 2200,
+        avg_restock_interval_min: 390,
+        predicted_next_restock_at: new Date(now + (66 + 149) * 60_000).toISOString(),
+      }),
+    ];
+
+    const plan = generateTravelPlan(
+      market,
+      {
+        ...DEFAULT_PLANNER_SETTINGS,
+        capacity: 29,
+        bagMode: 'single',
+        travelMethod: 'airstrip',
+        autoShiftHours: 12,
+        preferredEndLocation: 'abroad',
+        enabledCountries: [...countries.map((c) => c.cc), 'jap'],
+        respectAbroadStock: true,
+        minStockOnLanding: 1000,
+        allowPausesForRestock: true,
+      },
+      now,
+    );
+
+    // No trip in the 12h Airstrip plan should sit idle >= 36m (Mexico round trip) while profitable short trips are in stock.
+    for (const t of plan.trips) {
+      assert.ok(
+        (t.waitMinutes ?? 0) < 36,
+        `trip #${t.tripNumber} (${t.countryCode}) left an unfilled ${t.waitMinutes}m pause`,
+      );
+    }
+  });
+
+  it('directly exercises post-pass gap filling and leavesLaterTripsValid when beam would skip fillers', () => {
+    // 25+ countries/items isn't needed — a razor-sharp 2nd Japan wave after a 1st Mexico trip
+    // plus tight Mexico stock on a later trip verifies stock reservation safety.
+    const tightItems: TravelMarketItem[] = [
+      makeItem({
+        country_code: 'jap',
+        country_name: 'Japan',
+        country_short_name: 'Japan',
+        country_tier: 3,
+        standard_min: 213,
+        airstrip_min: 149,
+        private_min: 107,
+        business_min: 64,
+        item_id: 206,
+        item_name: 'Xanax',
+        category: 'drug',
+        stock: 0,
+        cost: 700_000,
+        market_price: 873_000,
+        avg_drain_per_min: 100,
+        avg_restock_qty: 2200,
+        avg_restock_interval_min: 300,
+        predicted_next_restock_at: new Date(now + (66 + 149) * 60_000).toISOString(),
+      }),
+      makeItem({
+        country_code: 'mex',
+        country_name: 'Mexico',
+        country_short_name: 'Mexico',
+        country_tier: 1,
+        standard_min: 24,
+        airstrip_min: 17,
+        private_min: 12,
+        business_min: 7,
+        item_id: 258,
+        item_name: 'Jaguar Plushie',
+        category: 'plushie',
+        stock: 1050, // First trip takes 29 -> 1021 left; second trip would drop to 992 < 1000!
+        cost: 10_000,
+        market_price: 15_000,
+      }),
+    ];
+
+    const plan = generateTravelPlan(
+      tightItems,
+      {
+        ...DEFAULT_PLANNER_SETTINGS,
+        capacity: 29,
+        bagMode: 'single',
+        travelMethod: 'airstrip',
+        autoShiftHours: 8,
+        preferredEndLocation: 'abroad',
+        enabledCountries: ['mex', 'jap'],
+        respectAbroadStock: true,
+        minStockOnLanding: 1000,
+        allowPausesForRestock: true,
+      },
+      now,
+    );
+    // At most 2 Mexico trips can happen (1050 -> 1021 -> 992 blocked!), never dropping below 1000 on landing
+    const mexTrips = plan.trips.filter((t) => t.countryCode === 'mex');
+    assert.ok(mexTrips.length >= 1 && mexTrips.length <= 2, `unexpected mex count ${mexTrips.length}`);
+    for (const t of mexTrips) {
+      assert.ok((t.predictedStockOnLanding ?? 0) >= 1000);
+    }
+  });
 });
 
 describe('new player Level 15 defaults & level parsing', () => {
