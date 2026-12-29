@@ -6,7 +6,9 @@ import {
   formatDurationShort,
   formatFlightHHMM,
   formatMoney,
+  resolveTimeOnlyWindow,
   toLocalDateTimeInput,
+  toLocalTimeInput,
 } from '@/lib/format';
 import { decodeSettingsCode, encodeSettingsCode } from '@/lib/settings-codec';
 import { TornApiError, fetchTornUserSnapshotClient, maskApiKey } from '@/lib/torn-client';
@@ -40,6 +42,17 @@ describe('web lib format helpers', () => {
     expect(formatClock('invalid', 'tct', '24h')).toBe('—');
     expect(toLocalDateTimeInput('2026-12-29T10:00:00Z', now)).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/);
     expect(toLocalDateTimeInput('invalid', now)).toBe('');
+    expect(toLocalTimeInput('2026-12-29T10:00:00Z', now)).toMatch(/^\d{2}:\d{2}$/);
+    expect(toLocalTimeInput('invalid', now)).toBe('');
+
+    const sameDay = resolveTimeOnlyWindow('08:00', '16:30', now);
+    expect(sameDay?.isOvernight).toBe(false);
+    expect(Date.parse(sameDay!.endTimeIso) - Date.parse(sameDay!.startTimeIso)).toBe(8.5 * 3600_000);
+
+    const overnight = resolveTimeOnlyWindow('22:00', '06:00', now);
+    expect(overnight?.isOvernight).toBe(true);
+    expect(Date.parse(overnight!.endTimeIso) - Date.parse(overnight!.startTimeIso)).toBe(8 * 3600_000);
+    expect(resolveTimeOnlyWindow('25:00', '06:00', now)).toBeNull();
   });
 });
 
@@ -60,6 +73,19 @@ describe('settings codec', () => {
 
     const stripped = decodeSettingsCode(JSON.stringify({ capacity: 18, cashOnHand: 123, evil: 'x' }));
     expect(stripped).toEqual({ capacity: 18 });
+    const hardened = decodeSettingsCode(
+      '{"capacity":999,"travelMethod":"teleport","__proto__":{"polluted":true},"enabledCountries":["swi","zzz"],"blacklistedOutboundItemIds":[206,-5,"bad"],"enabledCategories":{"plushie":false,"drug":"nope"},"returnBefore":{"drug":{"enabled":true,"leewayMinutes":999}},"priceOverrides":{"206":{"cost":100,"sellPrice":-5},"__proto__":{"cost":1}}}',
+    );
+    expect(hardened.capacity).toBe(100);
+    expect(hardened.travelMethod).toBeUndefined();
+    expect(hardened.enabledCountries).toEqual(['swi']);
+    expect(hardened.blacklistedOutboundItemIds).toEqual([206]);
+    expect(hardened.enabledCategories?.plushie).toBe(false);
+    expect(hardened.enabledCategories?.drug).toBe(true);
+    expect(hardened.returnBefore?.drug).toEqual({ enabled: true, leewayMinutes: 180 });
+    expect(hardened.priceOverrides).toEqual({ 206: { cost: 100 } });
+    expect(({} as { polluted?: boolean }).polluted).toBeUndefined();
+    expect(() => decodeSettingsCode('x'.repeat(17_000))).toThrow(/too large/);
     expect(() => decodeSettingsCode('   ')).toThrow();
     expect(() => decodeSettingsCode('[]')).toThrow();
   });
@@ -158,6 +184,8 @@ describe('market-feed & /api/market route', () => {
     vi.spyOn(marketMod, 'loadMarketFeed').mockRejectedValueOnce(new Error('DB offline'));
     const errRes = await getMarketRoute();
     expect(errRes.status).toBe(500);
+    expect(errRes.headers.get('Cache-Control')).toBe('no-store');
+    expect(await errRes.json()).toEqual({ error: 'Market feed temporarily unavailable.' });
 
     // Mock minimal localStorage + window for web telemetry helpers in node env
     const store = new Map<string, string>();
@@ -206,6 +234,74 @@ describe('market-feed & /api/market route', () => {
       checkedAtIso: new Date().toISOString(),
     });
     expect(fetchSpy).toHaveBeenCalled();
+    expect(tel.loadPendingTripIntent()).toBeNull();
+
+    // Flush works even after a page reload (prevStatus === null) while returning!
+    fetchSpy.mockClear();
+    tel.savePendingTripIntent({
+      countryCode: 'swi',
+      suggestedItemId: 273,
+      predictedStock: 1200,
+      dataAgeMin: 1,
+      plannerMode: 'classic',
+      travelMethod: 'business',
+      preTripItemIds: [273],
+      startedAtMs: Date.now() - 600_000,
+    });
+    tel.maybeFlushTripOutcome(null, {
+      tornId: 1,
+      name: 'X',
+      state: 'Traveling',
+      description: 'Returning to Torn from Switzerland',
+      destination: 'Switzerland',
+      destinationCode: 'swi',
+      currentTravel: { status: 'returning', countryCode: 'swi', countryName: 'Switzerland', timeLeftMinutes: 20, arrivesAtIso: null },
+      timeLeftSeconds: 1200,
+      hasExactTimer: true,
+      arrivesAtIso: null,
+      departedAtIso: null,
+      methodType: 'Business',
+      isTraveling: true,
+      isAbroad: false,
+      hasPrivateIsland: false,
+      bagItemIds: [273, 273, 273],
+      checkedAtIso: new Date().toISOString(),
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(tel.loadPendingTripIntent()).toBeNull();
+
+    // Landing back in_torn with empty travelinventory must NOT log a false miss_empty
+    fetchSpy.mockClear();
+    tel.savePendingTripIntent({
+      countryCode: 'swi',
+      suggestedItemId: 273,
+      predictedStock: 1200,
+      dataAgeMin: 1,
+      plannerMode: 'classic',
+      travelMethod: 'business',
+      preTripItemIds: [],
+      startedAtMs: Date.now() - 600_000,
+    });
+    tel.maybeFlushTripOutcome('returning', {
+      tornId: 1,
+      name: 'X',
+      state: 'Okay',
+      description: 'Okay',
+      destination: null,
+      destinationCode: null,
+      currentTravel: { status: 'in_torn', countryCode: null, countryName: null, timeLeftMinutes: 0, arrivesAtIso: null },
+      timeLeftSeconds: 0,
+      hasExactTimer: true,
+      arrivesAtIso: null,
+      departedAtIso: null,
+      methodType: null,
+      isTraveling: false,
+      isAbroad: false,
+      hasPrivateIsland: false,
+      bagItemIds: [],
+      checkedAtIso: new Date().toISOString(),
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
     expect(tel.loadPendingTripIntent()).toBeNull();
 
     // Expired intent (>12h) returns null and clears storage

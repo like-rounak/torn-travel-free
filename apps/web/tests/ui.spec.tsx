@@ -113,7 +113,7 @@ describe('SettingsPanel UX', () => {
     const onChange = vi.fn();
     render(
       <SettingsPanel
-        settings={{ ...DEFAULT_PLANNER_SETTINGS, maxCashPerTrip: 1_000_000 }}
+        settings={{ ...DEFAULT_PLANNER_SETTINGS, maxCashPerTrip: 1_000_000, maxCarryFlightCash: 5_000_000 }}
         onChange={onChange}
         bctPrice={250_000}
         connected={false}
@@ -123,15 +123,29 @@ describe('SettingsPanel UX', () => {
     );
 
     const slider = screen.getByLabelText('Maximum cash per trip');
-    fireEvent.change(slider, { target: { value: '100' } });
+    fireEvent.change(slider, { target: { value: '0' } });
     expect(onChange).not.toHaveBeenCalled();
     expect(screen.getByText('release to apply')).toBeInTheDocument();
+    fireEvent.pointerUp(slider);
+    expect(onChange).toHaveBeenCalledWith({ maxCashPerTrip: 0 });
 
+    fireEvent.change(slider, { target: { value: '100' } });
     fireEvent.pointerUp(slider);
     expect(onChange).toHaveBeenCalledWith({ maxCashPerTrip: null });
 
-    await userEvent.click(screen.getByRole('button', { name: '$25M' }));
+    await userEvent.click(screen.getAllByRole('button', { name: '$25M' })[0]);
     expect(onChange).toHaveBeenCalledWith({ maxCashPerTrip: 25_000_000 });
+
+    // Fly with cash slider ($0 -> ∞) under Max. cash per trip
+    const flySlider = screen.getByLabelText('Maximum cash to fly with');
+    fireEvent.change(flySlider, { target: { value: '0' } });
+    fireEvent.pointerUp(flySlider);
+    expect(onChange).toHaveBeenCalledWith({ maxCarryFlightCash: 0 });
+    fireEvent.change(flySlider, { target: { value: '100' } });
+    fireEvent.pointerUp(flySlider);
+    expect(onChange).toHaveBeenCalledWith({ maxCarryFlightCash: null });
+    await userEvent.click(screen.getAllByRole('button', { name: '$0' })[1]);
+    expect(onChange).toHaveBeenCalledWith({ maxCarryFlightCash: 0 });
   });
 
   it('disables Include pauses for next trip when Respect abroad stock is off', async () => {
@@ -166,6 +180,16 @@ describe('SettingsPanel UX', () => {
     expect(enabledCb).toBeEnabled();
     await userEvent.click(enabledCb);
     expect(onChange).toHaveBeenCalledWith({ allowPausesForRestock: true });
+
+    // Min. stock on landing numeric input defaults to 1000 and allows clearing/typing
+    const minStockInput = screen.getByLabelText('Min. stock on landing');
+    expect(minStockInput).toHaveValue(1000);
+    fireEvent.change(minStockInput, { target: { value: '' } });
+    fireEvent.change(minStockInput, { target: { value: '250' } });
+    expect(onChange).toHaveBeenCalledWith({ minStockOnLanding: 250 });
+
+    // Stock risk toggle was scrapped — app enforces conservative >=75% silently
+    expect(screen.queryByText('Stock risk')).not.toBeInTheDocument();
   });
 
   it('expands return-before rules, energy/nerve waste sliders, manual travel, clock toggles, and settings import/export', async () => {
@@ -222,9 +246,28 @@ describe('SettingsPanel UX', () => {
     await userEvent.click(screen.getByRole('button', { name: /^Apply$/i }));
     await waitFor(() => expect(screen.queryByText(/Settings imported/i)).not.toBeInTheDocument());
 
-    // Departure custom, bag/tax/rehab/mailing toggles
+    // Custom departure uses time-only inputs (no date picker) and rolls overnight windows to +1d
     await userEvent.click(screen.getByRole('button', { name: 'Custom' }));
     expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ departureMode: 'custom' }));
+    const customView = render(
+      <SettingsPanel
+        settings={{ ...DEFAULT_PLANNER_SETTINGS, departureMode: 'custom', startTimeIso: new Date(NOW).toISOString(), endTimeIso: new Date(NOW + 8 * 3600_000).toISOString() }}
+        onChange={onChange}
+        bctPrice={250_000}
+        connected={false}
+        manualTravel={{ status: 'in_torn', countryCode: null, countryName: null, timeLeftMinutes: 0, arrivesAtIso: null }}
+        onManualTravelChange={onManual}
+      />,
+    );
+    const startTime = screen.getByLabelText('Custom start time');
+    const endTime = screen.getByLabelText('Custom end time');
+    expect(startTime).toHaveAttribute('type', 'time');
+    expect(endTime).toHaveAttribute('type', 'time');
+    expect(document.querySelector('input[type="datetime-local"]')).toBeNull();
+    fireEvent.change(startTime, { target: { value: '22:00' } });
+    fireEvent.change(endTime, { target: { value: '06:00' } });
+    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ startTimeIso: expect.any(String), endTimeIso: expect.any(String) }));
+    customView.unmount();
     const tornBtns = screen.getAllByRole('button', { name: 'Torn' });
     await userEvent.click(tornBtns[tornBtns.length - 1]);
     expect(onChange).toHaveBeenCalledWith({ preferredEndLocation: 'torn' });
@@ -264,11 +307,12 @@ describe('TravelPlanView UX', () => {
       preferredEndLocation: 'abroad' as const,
       enabledCountries: ['swi' as const],
       respectAbroadStock: true,
+      minStockOnLanding: 0,
       allowPausesForRestock: true,
     };
     const plan = generateTravelPlan(SAMPLE_ITEMS, settings, NOW);
     const onBlacklist = vi.fn();
-    render(
+    const { container } = render(
       <TravelPlanView
         plan={plan}
         settings={settings}
@@ -279,16 +323,23 @@ describe('TravelPlanView UX', () => {
     );
 
     expect(screen.getAllByText('Wait 17m').length).toBeGreaterThanOrEqual(1);
+    // Pause icon marker on the timeline rail
+    expect(screen.getByLabelText('Wait 17m')).toBeInTheDocument();
+    // Perfect circular country flag node with Switzerland red border
+    expect(container.querySelector('.rounded-full.border-2.border-\\[\\#da291c\\]')).not.toBeNull();
+    // No % stock probability badge shown (defaults silently to >=75%)
+    expect(screen.queryByText(/^\d+%$/)).toBeNull();
     const copyBtn = screen.getByRole('button', { name: /Copy/i });
     await userEvent.click(copyBtn);
     await waitFor(() => expect(screen.getByRole('button', { name: /Copied/i })).toBeInTheDocument());
   });
 
-  it('supports BETA mode controls, empty plan state, and toggles predictions/alternatives', async () => {
+  it('supports BETA mode controls, outbound blacklist, active flight plane badge, item icons, and empty plan state', async () => {
     const onToggleOption = vi.fn();
     const onOutboundSourceChange = vi.fn();
     const onToggleCityCap = vi.fn();
-    const settings = { ...DEFAULT_PLANNER_SETTINGS, enabledCountries: ['swi' as const] };
+    const onBlacklistOutbound = vi.fn();
+    const settings = { ...DEFAULT_PLANNER_SETTINGS, enabledCountries: ['swi' as const], minStockOnLanding: 0 };
     const plan = generateTravelPlan(SAMPLE_ITEMS, settings, NOW, {
       foreignCatalog: [
         {
@@ -314,11 +365,11 @@ describe('TravelPlanView UX', () => {
         },
       ],
     });
-    render(
+    const { container } = render(
       <TravelPlanView
         plan={plan}
         settings={settings}
-        hasActiveFlight={false}
+        hasActiveFlight
         betaMode
         outboundBuySource="best_bulk"
         respectCityBuyCap
@@ -326,8 +377,24 @@ describe('TravelPlanView UX', () => {
         onToggleCityCap={onToggleCityCap}
         onToggleOption={onToggleOption}
         onBlacklist={vi.fn()}
+        onBlacklistOutbound={onBlacklistOutbound}
       />,
     );
+
+    // Active flight logo replaces the start green circle on the timeline rail (NOT beside the h1 heading)
+    const headingWrap = screen.getByRole('heading', { name: 'Optimal Travel Plan' }).parentElement!;
+    expect(headingWrap.querySelector('[aria-label="In flight"]')).toBeNull();
+    const timelinePlane = screen.getByLabelText('In flight');
+    expect(timelinePlane).toBeInTheDocument();
+    expect(timelinePlane.className).toContain('-left-2.5');
+    // Bumped diagram icon (36px) + bumped list item icons (24px)
+    expect(container.querySelectorAll('img[width="36"]').length).toBeGreaterThanOrEqual(1);
+    expect(container.querySelectorAll('img[width="24"]').length).toBeGreaterThanOrEqual(1);
+    // Outbound blacklist button
+    const outBlacklistBtns = screen.getAllByLabelText('Blacklist outbound Xanax');
+    expect(outBlacklistBtns.length).toBeGreaterThanOrEqual(1);
+    await userEvent.click(outBlacklistBtns[0]);
+    expect(onBlacklistOutbound).toHaveBeenCalledWith(206);
 
     const switches = screen.getAllByRole('switch');
     await userEvent.click(switches[0]);
@@ -375,15 +442,44 @@ describe('FiltersPanel, CapacityModal, PrivacyBanner & SiteFooter', () => {
     render(
       <FiltersPanel
         items={SAMPLE_ITEMS}
-        settings={{ ...DEFAULT_PLANNER_SETTINGS, blacklistedItemIds: [273] }}
+        foreignCatalog={[
+          {
+            country_code: 'swi',
+            country_name: 'Switzerland',
+            item_id: 206,
+            item_name: 'Xanax',
+            category: 'drug',
+            shop_name: 'Black Market',
+            is_black_market: true,
+            shop_buy_price: 900_000,
+            static_sell_price: 880_000,
+            live_cost: 900_000,
+            live_stock: 10,
+            market_price: 830_000,
+            bazaar_average: null,
+            lowest_price: null,
+            city_buy_price: null,
+            city_buy_shop_name: null,
+            market_updated_at: null,
+            bazaar_updated_at: null,
+            catalog_updated_at: new Date(NOW).toISOString(),
+          },
+        ]}
+        settings={{ ...DEFAULT_PLANNER_SETTINGS, blacklistedItemIds: [273], blacklistedOutboundItemIds: [206] }}
         onChange={onChange}
       />,
     );
+
+    expect(screen.getByText('Inbound')).toBeInTheDocument();
+    expect(screen.getByText('Outbound')).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole('button', { name: 'Short' }));
     expect(onChange).toHaveBeenCalled();
     const expandedArgs = onChange.mock.calls[0][0].enabledCountries as string[];
     expect(expandedArgs).not.toContain('mex');
+
+    await userEvent.click(screen.getByLabelText('Remove outbound blacklist Xanax'));
+    expect(onChange).toHaveBeenCalledWith({ blacklistedOutboundItemIds: [] });
 
     await userEvent.click(screen.getByRole('button', { name: /Switzerland/i }));
     await userEvent.click(screen.getByRole('button', { name: /2\/2/ }));

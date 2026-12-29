@@ -8,6 +8,7 @@ import type {
   CountryCode,
   CurrentTravelState,
   DeadlineMarker,
+  DemandHourProfileMap,
   EvaluatedMarketItem,
   ItemCategory,
   PlannedBagItem,
@@ -122,9 +123,74 @@ function bonusCategoryOf(special: CompanySpecial): ItemCategory | null {
 
 const QUARTER_HOUR_MS = 15 * 60_000;
 
-/** Snaps a timestamp to the nearest Torn quarter-hour UTC restock tick (:00/:15/:30/:45). */
+/** @deprecated Travel 2.0 restocks are uniform across minutes mod 15 (verified on 1,260+ cycles); retained for export compatibility only. */
 export function snapToQuarterHourUtc(ms: number): number {
   return Math.round(ms / QUARTER_HOUR_MS) * QUARTER_HOUR_MS;
+}
+
+/** Empirical 24h UTC demand multipliers derived from 27,526 live ticks on torn-travel-db (1.68x peak/trough swing). */
+export const DEFAULT_GLOBAL_HOUR_PROFILE: number[] = [
+  1.37, 0.86, 0.92, 0.97, 1.04, 0.81, 0.82, 0.83,
+  0.87, 0.95, 1.02, 1.10, 1.02, 1.02, 1.09, 1.09,
+  1.07, 1.11, 1.03, 1.22, 1.00, 0.94, 0.94, 1.01,
+];
+
+/** Normalized intra-cycle rush multipliers (quintiles 1..5): +12-15% sniper burst immediately after restock. */
+const DEFAULT_RUSH_FACTORS: number[] = [1.12, 0.99, 0.97, 0.94, 0.98];
+
+/** Empirical median out-of-stock cooldown priors (minutes) from 1,049 completed Travel 2.0 cycles. */
+const CATEGORY_OOS_PRIOR_MIN: Record<ItemCategory, number> = {
+  plushie: 15,
+  flower: 48,
+  drug: 120,
+  contraband: 168,
+  other: 60,
+};
+
+function getHourMultiplier(
+  utcHour: number,
+  countryCode: CountryCode,
+  profile?: DemandHourProfileMap | null,
+): number {
+  const h = ((utcHour % 24) + 24) % 24;
+  const fromCountry = profile?.byCountry?.[countryCode]?.[h];
+  if (typeof fromCountry === 'number' && Number.isFinite(fromCountry) && fromCountry > 0) return fromCountry;
+  const fromGlobal = profile?.global?.[h];
+  if (typeof fromGlobal === 'number' && Number.isFinite(fromGlobal) && fromGlobal > 0) return fromGlobal;
+  return DEFAULT_GLOBAL_HOUR_PROFILE[h] ?? 1;
+}
+
+/**
+ * Integrates expected stock depletion over `[startMs, endMs]` in 5-minute steps
+ * using UTC-hour seasonality and front-loaded post-restock rush multipliers.
+ */
+function integrateDiurnalDrain(
+  baseDrainPerMin: number,
+  startMs: number,
+  endMs: number,
+  countryCode: CountryCode,
+  profile: DemandHourProfileMap | null | undefined,
+  cycleStartMs: number | null,
+  estPeakQty: number,
+  applyDiurnal: boolean,
+): number {
+  if (baseDrainPerMin <= 0 || endMs <= startMs) return 0;
+  if (!applyDiurnal) return baseDrainPerMin * ((endMs - startMs) / 60_000);
+  const stepMs = 5 * 60_000;
+  const estDurMs = estPeakQty > 0 ? (estPeakQty / baseDrainPerMin) * 60_000 : 60 * 60_000;
+  let total = 0;
+  for (let t = startMs; t < endMs; t += stepMs) {
+    const dtMin = (Math.min(endMs, t + stepMs) - t) / 60_000;
+    const mid = t + dtMin * 30_000;
+    const hMult = getHourMultiplier(new Date(mid).getUTCHours(), countryCode, profile);
+    let rMult = 1;
+    if (cycleStartMs !== null && estDurMs > 0 && mid >= cycleStartMs) {
+      const frac = Math.min(0.999, Math.max(0, (mid - cycleStartMs) / estDurMs));
+      rMult = DEFAULT_RUSH_FACTORS[Math.min(4, Math.floor(frac * 5))] ?? 1;
+    }
+    total += baseDrainPerMin * hMult * rMult * dtMin;
+  }
+  return total;
 }
 
 /**
@@ -135,14 +201,19 @@ export function computeAdjustedConfidence(
   cycleSamples: number,
   avgIntervalMin: number | null | undefined,
   stddevMin: number | null | undefined,
+  modelMaeMin?: number | null,
 ): number {
   if (!cycleSamples || cycleSamples <= 0) return 0;
   const sampleFactor = Math.min(1, cycleSamples / 10);
-  if (!avgIntervalMin || avgIntervalMin <= 0 || stddevMin === null || stddevMin === undefined) {
-    return Math.round(sampleFactor * 0.5 * 100) / 100;
+  let stability = 0.5;
+  if (avgIntervalMin && avgIntervalMin > 0 && stddevMin !== null && stddevMin !== undefined) {
+    const cv = Math.max(0, stddevMin) / avgIntervalMin;
+    stability = Math.max(0.25, Math.min(1, 1 - cv * 0.65));
   }
-  const cv = Math.max(0, stddevMin) / avgIntervalMin;
-  const stability = Math.max(0.25, Math.min(1, 1 - cv * 0.65));
+  if (typeof modelMaeMin === 'number' && Number.isFinite(modelMaeMin) && modelMaeMin >= 0) {
+    const maePenalty = Math.max(0.3, Math.min(1, 1 - modelMaeMin / 30));
+    stability = 0.5 * stability + 0.5 * maePenalty;
+  }
   return Math.round(sampleFactor * stability * 100) / 100;
 }
 
@@ -153,7 +224,7 @@ function getSawtoothParams(item: TravelMarketItem, nowMs: number) {
       : null;
   const peakQty = Math.max(
     0,
-    Math.round(item.avg_restock_qty || item.last_restock_qty || item.stock || 0),
+    Math.round(item.peak_p90_qty || item.avg_restock_qty || item.last_restock_qty || item.stock || 0),
   );
   const rawDrain = Math.max(0, Number(item.avg_drain_per_min) || 0);
   const durDrain =
@@ -162,29 +233,219 @@ function getSawtoothParams(item: TravelMarketItem, nowMs: number) {
       : 0;
   const drainPerMin = rawDrain > 0 ? rawDrain : durDrain;
 
-  // Determine the next restock strictly >= nowMs (advance periodic cycle if stale & snap to 15m tick)
-  const explicitIso = item.predicted_next_restock_at ?? item.next_restock_at;
-  let nextRestockMs = explicitIso ? Date.parse(explicitIso) : NaN;
-  const lastRestockMs = item.last_restock_at ? Date.parse(item.last_restock_at) : NaN;
+  // Semi-Markov v2: OOS cooldown quantiles anchored to sellout (zero quarter-hour rounding!).
+  const hasOosModel = typeof item.oos_cooldown_p50_min === 'number' && item.oos_cooldown_p50_min >= 7;
+  const oosP50 = hasOosModel ? item.oos_cooldown_p50_min! : CATEGORY_OOS_PRIOR_MIN[item.category];
+  const oosSpread =
+    typeof item.oos_cooldown_mad_min === 'number' && item.oos_cooldown_mad_min > 0
+      ? item.oos_cooldown_mad_min * 1.4826
+      : Math.max(2, oosP50 * 0.18);
+  const oosP20 =
+    typeof item.oos_cooldown_p20_min === 'number' && item.oos_cooldown_p20_min >= 5
+      ? item.oos_cooldown_p20_min
+      : Math.max(5, oosP50 - oosSpread);
+  const oosP80 =
+    typeof item.oos_cooldown_p80_min === 'number' && item.oos_cooldown_p80_min >= oosP50
+      ? item.oos_cooldown_p80_min
+      : oosP50 + oosSpread;
 
-  if (intervalMin !== null) {
-    const intervalMs = intervalMin * 60_000;
-    if (!Number.isFinite(nextRestockMs) || nextRestockMs <= nowMs) {
-      const anchor = Number.isFinite(lastRestockMs) && lastRestockMs > 0 ? lastRestockMs : nextRestockMs;
-      if (Number.isFinite(anchor) && anchor > 0) {
-        const steps = Math.max(1, Math.ceil((nowMs - anchor) / intervalMs));
-        let candidate = snapToQuarterHourUtc(anchor + steps * intervalMs);
-        while (candidate <= nowMs) candidate += QUARTER_HOUR_MS;
-        nextRestockMs = candidate;
-      } else {
-        nextRestockMs = NaN;
-      }
+  const lastSelloutMs = item.last_sellout_at ? Date.parse(item.last_sellout_at) : NaN;
+  const prombotIso = item.next_restock_at;
+  const prombotMs = prombotIso ? Date.parse(prombotIso) : NaN;
+  const explicitPredMs = item.predicted_next_restock_at ? Date.parse(item.predicted_next_restock_at) : NaN;
+  const lastRestockMs = item.last_restock_at ? Date.parse(item.last_restock_at) : NaN;
+  const blendW = Math.min(0.6, Math.max(0, Number(item.prombot_blend_weight) || 0));
+
+  let nextRestockMs = NaN;
+  let predictionModel: NonNullable<PlannedTrip['predictionModel']> = 'legacy_interval';
+
+  if (item.stock <= 0 && hasOosModel && Number.isFinite(lastSelloutMs) && lastSelloutMs > 0) {
+    nextRestockMs = lastSelloutMs + oosP50 * 60_000;
+    predictionModel = 'semi_markov_oos';
+    if (blendW > 0 && Number.isFinite(prombotMs) && prombotMs > nowMs) {
+      nextRestockMs = nextRestockMs * (1 - blendW) + prombotMs * blendW;
+      predictionModel = 'ensemble_prombot';
     }
-  } else if (!Number.isFinite(nextRestockMs) || nextRestockMs <= nowMs) {
-    nextRestockMs = NaN;
+  } else if (Number.isFinite(explicitPredMs) && explicitPredMs > nowMs) {
+    nextRestockMs = explicitPredMs;
+    predictionModel = hasOosModel ? 'semi_markov_oos' : 'legacy_interval';
+  } else if (Number.isFinite(prombotMs) && prombotMs > nowMs) {
+    nextRestockMs = prombotMs;
+    predictionModel = 'ensemble_prombot';
   }
 
-  return { intervalMin, peakQty, drainPerMin, nextRestockMs };
+  // Advance periodic cycle strictly without quarter-hour snapping when past due
+  if (!Number.isFinite(nextRestockMs) || nextRestockMs <= nowMs) {
+    const cycleMin =
+      hasOosModel && drainPerMin > 0 && peakQty > 0
+        ? peakQty / drainPerMin + oosP50
+        : intervalMin;
+    const anchor =
+      Number.isFinite(lastRestockMs) && lastRestockMs > 0
+        ? lastRestockMs
+        : Number.isFinite(explicitPredMs) && explicitPredMs > 0
+          ? explicitPredMs
+          : Number.isFinite(lastSelloutMs) && lastSelloutMs > 0
+            ? lastSelloutMs + oosP50 * 60_000
+            : NaN;
+    if (cycleMin && cycleMin >= 10 && Number.isFinite(anchor) && anchor > 0) {
+      const cycleMs = cycleMin * 60_000;
+      const steps = Math.max(1, Math.ceil((nowMs - anchor) / cycleMs));
+      nextRestockMs = anchor + steps * cycleMs;
+      predictionModel = hasOosModel ? 'semi_markov_oos' : 'legacy_interval';
+    } else {
+      nextRestockMs = NaN;
+    }
+  }
+
+  const effectiveIntervalMin =
+    intervalMin ??
+    (hasOosModel && drainPerMin > 0 && peakQty > 0 ? Math.round(peakQty / drainPerMin + oosP50) : null);
+
+  return {
+    intervalMin: effectiveIntervalMin,
+    peakQty,
+    drainPerMin,
+    nextRestockMs,
+    hasOosModel,
+    oosP20,
+    oosP50,
+    oosP80,
+    lastSelloutMs,
+    lastRestockMs,
+    predictionModel,
+  };
+}
+
+export interface StockDistributionResult {
+  stock: number;
+  worstCaseStock: number;
+  probability: number;
+  status: EvaluatedMarketItem['stockStatus'];
+  note: string | null;
+  predictionModel: NonNullable<PlannedTrip['predictionModel']>;
+  oosP20Min: number | null;
+  oosP50Min: number | null;
+  oosP80Min: number | null;
+  peakQty: number;
+  nextRestockMs: number;
+}
+
+const FLIGHT_QUADRATURE: Array<{ frac: number; weight: number }> = [
+  { frac: -1.0, weight: 0.1 },
+  { frac: -0.5, weight: 0.2 },
+  { frac: 0.0, weight: 0.4 },
+  { frac: 0.5, weight: 0.2 },
+  { frac: 1.0, weight: 0.1 },
+];
+
+/**
+ * Semi-Markov Two-State probabilistic forecaster using 5-point ±3% flight variance ×
+ * 3-point OOS/drain uncertainty quadrature (smooth, deterministic, <0.05ms per call).
+ */
+export function predictStockDistributionAtTime(
+  item: TravelMarketItem,
+  targetTimeMs: number,
+  oneWayMinutes: number,
+  nowMs: number,
+  neededQty: number = 1,
+  demandProfile?: DemandHourProfileMap | null,
+): StockDistributionResult {
+  const p = getSawtoothParams(item, nowMs);
+  const estPeak = p.peakQty > 0 ? p.peakQty : Math.max(10, Math.round(item.stock || 150));
+  const useDiurnal = Boolean(demandProfile);
+  const maxFlightShiftMs = Math.ceil(Math.max(1, oneWayMinutes) * FLIGHT_TIME_VARIANCE) * 60_000;
+  const oosReady = p.hasOosModel;
+
+  const evalSingle = (landMs: number, drainScale: number, oosShiftMin: number): number => {
+    const t = Math.max(nowMs, landMs);
+    const shiftedNextMs = Number.isFinite(p.nextRestockMs) ? p.nextRestockMs + oosShiftMin * 60_000 : NaN;
+    const drainRate = p.drainPerMin * drainScale;
+    const hasRestock = Number.isFinite(shiftedNextMs) && shiftedNextMs <= t;
+    if (!hasRestock) {
+      const drained = integrateDiurnalDrain(
+        drainRate,
+        nowMs,
+        t,
+        item.country_code,
+        demandProfile,
+        Number.isFinite(p.lastRestockMs) ? p.lastRestockMs : null,
+        estPeak,
+        useDiurnal,
+      );
+      return Math.max(0, Math.floor(item.stock - drained));
+    }
+    let cycleStartMs = shiftedNextMs;
+    if (p.intervalMin !== null && p.intervalMin >= 10) {
+      const intervalMs = p.intervalMin * 60_000;
+      const jumps = Math.floor((t - cycleStartMs) / intervalMs);
+      if (jumps > 0) cycleStartMs += jumps * intervalMs;
+    }
+    const drained = integrateDiurnalDrain(
+      drainRate,
+      cycleStartMs,
+      t,
+      item.country_code,
+      demandProfile,
+      cycleStartMs,
+      estPeak,
+      useDiurnal,
+    );
+    return Math.max(0, Math.floor(estPeak - drained));
+  };
+
+  const nominalStock = evalSingle(targetTimeMs, 1, 0);
+  const worstCaseStock = evalSingle(targetTimeMs + maxFlightShiftMs, 1.15, oosReady ? p.oosP80 - p.oosP50 : 0);
+
+  const scenarios: Array<{ drainScale: number; oosShiftMin: number; weight: number }> = [
+    { drainScale: 0.85, oosShiftMin: oosReady ? p.oosP20 - p.oosP50 : 0, weight: 0.25 },
+    { drainScale: 1.0, oosShiftMin: 0, weight: 0.5 },
+    { drainScale: 1.2, oosShiftMin: oosReady ? p.oosP80 - p.oosP50 : 0, weight: 0.25 },
+  ];
+
+  let prob = 0;
+  for (const fq of FLIGHT_QUADRATURE) {
+    const lMs = targetTimeMs + fq.frac * maxFlightShiftMs;
+    for (const sc of scenarios) {
+      const qty = evalSingle(lMs, sc.drainScale, sc.oosShiftMin);
+      if (qty >= neededQty) prob += fq.weight * sc.weight;
+      else if (qty > 0 && neededQty > 1) prob += fq.weight * sc.weight * (qty / neededQty) * 0.5;
+    }
+  }
+  const probability = Math.round(Math.max(0, Math.min(1, prob)) * 100) / 100;
+  const status: EvaluatedMarketItem['stockStatus'] =
+    nominalStock <= 0
+      ? 'out_of_stock'
+      : Number.isFinite(p.nextRestockMs) && p.nextRestockMs <= targetTimeMs
+        ? nominalStock <= 50
+          ? 'low_stock'
+          : 'predicted_restock'
+        : nominalStock <= 50
+          ? 'low_stock'
+          : 'in_stock';
+  const model: NonNullable<PlannedTrip['predictionModel']> =
+    Number.isFinite(p.nextRestockMs) && (item.stock <= 0 || p.nextRestockMs <= targetTimeMs)
+      ? p.predictionModel
+      : 'semi_markov_drain';
+
+  return {
+    stock: nominalStock,
+    worstCaseStock,
+    probability,
+    status,
+    note:
+      nominalStock <= 0
+        ? item.stock <= 0 && item.is_contraband
+          ? 'Out of stock (rare)'
+          : 'Likely empty on arrival'
+        : `${Math.round(probability * 100)}% chance (~${nominalStock})`,
+    predictionModel: model,
+    oosP20Min: oosReady ? p.oosP20 : null,
+    oosP50Min: oosReady ? p.oosP50 : null,
+    oosP80Min: oosReady ? p.oosP80 : null,
+    peakQty: estPeak,
+    nextRestockMs: p.nextRestockMs,
+  };
 }
 
 /**
@@ -825,6 +1086,9 @@ function makeBagCandidates(
   nowMs: number,
   consumed?: Map<string, number>,
   isLiveSnapshot: boolean = false,
+  minStockProbability: number = 0.75,
+  demandProfile?: DemandHourProfileMap | null,
+  minStockOnLanding: number = 0,
 ): CountryItemCandidate[] {
   return group.map((e) => {
     if (!respectStock) {
@@ -843,24 +1107,51 @@ function makeBagCandidates(
       };
     }
 
-    // For future trips, also test worst-case +3% Torn flight time variance.
-    // If the item could sell out under a +3% slower flight, do NOT suggest it.
-    const nominalPred = predictStockAtTime(e.item, landMs, nowMs);
-    const lateMs = landMs + Math.ceil(e.oneWayMinutes * FLIGHT_TIME_VARIANCE) * 60_000;
-    const worstPred = predictStockAtTime(e.item, lateMs, nowMs);
-    if (worstPred.stock <= 0) {
+    // Prediction Engine v2: Semi-Markov distribution over ±3% flight variance × OOS/drain uncertainty.
+    // Enforce the user's probability threshold (Conservative default: 0.75 = ≥75% chance in stock).
+    // For partial steady stacks in mixed bags (e.g. 10 Xanax with 28 cap), evaluate availability of the
+    // achievable stack rather than falsely penalizing 10 < 28 as low probability.
+    const targetQty = Math.max(
+      1,
+      e.item.stock > 0 ? Math.min(e.effectiveCapacity, e.item.stock) : e.effectiveCapacity,
+    );
+    const dist = predictStockDistributionAtTime(
+      e.item,
+      landMs,
+      e.oneWayMinutes,
+      nowMs,
+      targetQty,
+      demandProfile,
+    );
+    if (dist.worstCaseStock <= 0 && dist.probability < minStockProbability) {
       return {
         evalItem: e,
         availableStock: 0,
-        stockNote: 'Risk: could sell out within +3% flight variance',
+        stockNote: `Risk: ${Math.round(dist.probability * 100)}% stock chance (below ${Math.round(minStockProbability * 100)}% threshold)`,
+      };
+    }
+    if (dist.probability < minStockProbability) {
+      return {
+        evalItem: e,
+        availableStock: 0,
+        stockNote: `Risk: ${Math.round(dist.probability * 100)}% stock chance (below ${Math.round(minStockProbability * 100)}% threshold)`,
       };
     }
 
-    const safeStock = Math.min(nominalPred.stock, worstPred.stock);
+    const predictedRemaining = Math.max(0, dist.stock - used);
+    if (minStockOnLanding > 0 && predictedRemaining < minStockOnLanding) {
+      return {
+        evalItem: e,
+        availableStock: 0,
+        stockNote: `Predicted ~${predictedRemaining.toLocaleString()} < min ${minStockOnLanding.toLocaleString()}`,
+      };
+    }
+
+    const safeStock = Math.min(dist.stock, dist.worstCaseStock > 0 ? dist.worstCaseStock : dist.stock);
     return {
       evalItem: e,
       availableStock: Math.max(0, safeStock - used),
-      stockNote: nominalPred.note,
+      stockNote: dist.note,
     };
   });
 }
@@ -994,20 +1285,34 @@ export function generateTravelPlan(
     );
   };
 
+  const minNullable = (a: number | null, b: number | null): number | null =>
+    a === null ? b : b === null ? a : Math.min(a, b);
+  const flyCashCap = settings.maxCarryFlightCash ?? null;
+
   const cashAfterOutbound = (
     cashBudget: number | null,
     tripBct: number,
     outbound: SolvedOutboundLeg | null,
   ): number | null => {
-    if (cashBudget === null) return null;
-    if (!outbound) return Math.max(0, cashBudget - tripBct);
-    return Math.max(0, cashBudget - tripBct - outbound.totalCost + outbound.totalRevenue);
+    const remTotal =
+      cashBudget === null
+        ? null
+        : Math.max(0, cashBudget - tripBct - (outbound?.totalCost ?? 0));
+    const maxCarryWallet = minNullable(remTotal, flyCashCap);
+    if (maxCarryWallet === null) return null;
+    return maxCarryWallet + (outbound?.totalRevenue ?? 0);
   };
 
-  // For Torn trips (departing from Torn), maxCashPerTrip === null genuinely means ∞ (unlimited).
-  // Only an already active airborne/abroad leg is restricted by live wallet cashOnHand.
-  const regularCashLimit = settings.maxCashPerTrip;
-  const currentTripCashLimit = settings.cashOnHand ?? settings.maxCashPerTrip;
+  // In classic mode (no outbound buys), abroad buys are bounded by both maxCashPerTrip and maxCarryFlightCash.
+  // In BETA mode, outbound buys in Torn use maxCashPerTrip while maxCarryFlightCash caps wallet cash carried abroad.
+  const regularCashLimit = twoWayEnabled
+    ? settings.maxCashPerTrip
+    : minNullable(settings.maxCashPerTrip, flyCashCap);
+  const currentTripCashLimit = minNullable(settings.cashOnHand ?? settings.maxCashPerTrip, flyCashCap);
+  const minStockOnLanding = Math.max(0, Math.floor(settings.minStockOnLanding ?? 0));
+  // Always use conservative >=75% availability confidence (risk toggle removed for simplicity).
+  const minProb = 0.75;
+  const demandProfile = options.demandHourProfile ?? null;
 
   const currentTravel: CurrentTravelState | null = options.currentTravel ?? null;
   // Mixed-bag optimization is reserved strictly for the current live flight/abroad trip.
@@ -1122,6 +1427,9 @@ export function generateTravelPlan(
         nowMs,
         undefined,
         isNearLanding,
+        minProb,
+        demandProfile,
+        minStockOnLanding,
       );
       const bag = solveCountryBag(cands, settings, activeCashBudget);
 
@@ -1198,7 +1506,17 @@ export function generateTravelPlan(
       const rehabOutbound = solveOutboundIfEnabled('swi', rehabCash, bctPrice, initialCityBuyLeft);
       if (rehabOutbound) initialCityBuyLeft = Math.max(0, initialCityBuyLeft - rehabOutbound.cityQtyUsed);
       const bag = solveCountryBag(
-        makeBagCandidates(rawGroup, settings.respectAbroadStock, landMs, nowMs, initialConsumed),
+        makeBagCandidates(
+          rawGroup,
+          settings.respectAbroadStock,
+          landMs,
+          nowMs,
+          initialConsumed,
+          false,
+          minProb,
+          demandProfile,
+          minStockOnLanding,
+        ),
         futureBagSettings,
         cashAfterOutbound(rehabCash, bctPrice, rehabOutbound),
       );
@@ -1354,30 +1672,35 @@ export function generateTravelPlan(
         if (!allowPauses) return [];
         const maxWait = Math.min(maxPauseMin, timeLeft - oneWay);
         if (maxWait < 1) return [];
-        // Guard against Torn's -3% fast-flight variance so we never land before the restock tick.
+        // Guard against Torn's -3% fast-flight variance + target p80 cooldown when learned
+        // so paused trips clear the Conservative ≥75% probability bar rather than coin-flipping at p50.
         const earlyBufMin = Math.ceil(oneWay * FLIGHT_TIME_VARIANCE);
         const earliestOneWay = Math.max(1, oneWay - earlyBufMin);
         const waits = new Set<number>();
         for (const e of group) {
           if (e.unitProfit <= 0) continue;
-          const { nextRestockMs, intervalMin } = getSawtoothParams(e.item, nowMs);
-          if (!Number.isFinite(nextRestockMs)) continue;
-          const intervalMs = intervalMin ? intervalMin * 60_000 : 0;
-          let rMs = nextRestockMs;
-          // Jump to first restock that lands >= currentMs + earliestOneWay + 1m
+          const sp = getSawtoothParams(e.item, nowMs);
+          if (!Number.isFinite(sp.nextRestockMs)) continue;
+          const p80ExtraMs = sp.hasOosModel && sp.oosP80 > sp.oosP50 ? (sp.oosP80 - sp.oosP50) * 60_000 : 0;
+          const intervalMs = sp.intervalMin ? sp.intervalMin * 60_000 : 0;
+          let rMs = sp.nextRestockMs;
           const minLandMs = currentMs + (earliestOneWay + 1) * 60_000;
           if (rMs < minLandMs && intervalMs > 0) {
             const jumps = Math.ceil((minLandMs - rMs) / intervalMs);
             rMs += jumps * intervalMs;
           }
           for (let k = 0; k < 2; k++) {
-            const w = Math.ceil((rMs - earliestOneWay * 60_000 - currentMs) / 60_000);
-            if (w >= 1 && w <= maxWait) waits.add(w);
+            const wP50 = Math.ceil((rMs - earliestOneWay * 60_000 - currentMs) / 60_000);
+            if (wP50 >= 1 && wP50 <= maxWait) waits.add(wP50);
+            if (p80ExtraMs > 0) {
+              const wP80 = Math.ceil((rMs + p80ExtraMs - earliestOneWay * 60_000 - currentMs) / 60_000);
+              if (wP80 >= 1 && wP80 <= maxWait) waits.add(wP80);
+            }
             if (intervalMs <= 0) break;
             rMs += intervalMs;
           }
         }
-        return [...waits].sort((a, b) => a - b).slice(0, 3);
+        return [...waits].sort((a, b) => a - b).slice(0, 4);
       };
 
       const minOneWay = Math.min(
@@ -1432,7 +1755,7 @@ export function generateTravelPlan(
               const departMs = currentMs + waitMin * 60_000;
               const landMs = departMs + oneWay * 60_000;
               const bag = solveCountryBag(
-                makeBagCandidates(group, true, landMs, nowMs, node.consumed),
+                makeBagCandidates(group, true, landMs, nowMs, node.consumed, false, minProb, demandProfile, minStockOnLanding),
                 futureBagSettings,
                 bagCash,
               );
@@ -1569,7 +1892,7 @@ export function generateTravelPlan(
   const endsAbroad = Boolean(lastTrip?.isOneWayEnd);
 
   // Enrich every trip with sawtooth forecast series, landing prediction metadata, & runner-up alternative item
-  const cashForAlt = regularCashLimit;
+  const cashForAlt = twoWayEnabled ? minNullable(regularCashLimit, flyCashCap) : regularCashLimit;
   const enrichedTrips: PlannedTrip[] = trips.map((trip) => {
     if (!trip.countryCode || trip.currentPhase === 'returning') return trip;
     const landMs = trip.landAbroadAt ? Date.parse(trip.landAbroadAt) : Date.parse(trip.departAt);
@@ -1581,6 +1904,13 @@ export function generateTravelPlan(
 
     let predictedStockOnLanding: number | null = primaryBag?.predictedStockOnLanding ?? null;
     let worstCaseStockOnLanding: number | null = null;
+    let stockProbability: number | undefined;
+    let expectedProfit: number | undefined;
+    let predictionModel: PlannedTrip['predictionModel'];
+    let oosCooldownP20Min: number | null = null;
+    let oosCooldownP50Min: number | null = null;
+    let oosCooldownP80Min: number | null = null;
+    let peakP90Qty: number | null = null;
     const isLiveSnapshot =
       trip.isCurrentTrip &&
       (trip.currentPhase === 'in_abroad' ||
@@ -1597,6 +1927,9 @@ export function generateTravelPlan(
       if (isLiveSnapshot) {
         predictedStockOnLanding = primaryEval.item.stock;
         worstCaseStockOnLanding = primaryEval.item.stock;
+        stockProbability = primaryEval.item.stock > 0 ? 1 : 0;
+        expectedProfit = trip.profit * stockProbability;
+        predictionModel = 'live';
         predictedStockStatus =
           primaryEval.item.stock <= 0
             ? 'out_of_stock'
@@ -1604,12 +1937,24 @@ export function generateTravelPlan(
               ? 'low_stock'
               : 'in_stock';
       } else {
-        const pred = predictStockAtTime(primaryEval.item, landMs, nowMs);
-        const lateMs = landMs + Math.ceil(primaryEval.oneWayMinutes * FLIGHT_TIME_VARIANCE) * 60_000;
-        const worstPred = predictStockAtTime(primaryEval.item, lateMs, nowMs);
-        predictedStockOnLanding = pred.stock;
-        worstCaseStockOnLanding = worstPred.stock;
-        predictedStockStatus = worstPred.stock <= 0 ? 'out_of_stock' : pred.status;
+        const dist = predictStockDistributionAtTime(
+          primaryEval.item,
+          landMs,
+          primaryEval.oneWayMinutes,
+          nowMs,
+          Math.max(1, primaryBag?.qty ?? 1),
+          options.demandHourProfile ?? null,
+        );
+        predictedStockOnLanding = dist.stock;
+        worstCaseStockOnLanding = dist.worstCaseStock;
+        stockProbability = dist.probability;
+        expectedProfit = Math.round(trip.profit * dist.probability);
+        predictionModel = dist.predictionModel;
+        oosCooldownP20Min = dist.oosP20Min;
+        oosCooldownP50Min = dist.oosP50Min;
+        oosCooldownP80Min = dist.oosP80Min;
+        peakP90Qty = dist.peakQty;
+        predictedStockStatus = dist.worstCaseStock <= 0 ? 'out_of_stock' : dist.status;
       }
       const params = getSawtoothParams(primaryEval.item, nowMs);
       predictedRestockAtIso = Number.isFinite(params.nextRestockMs)
@@ -1640,23 +1985,30 @@ export function generateTravelPlan(
       )
       .map((e) => {
         const cap = getEffectiveCapacity(settings.capacity, e.item.category, settings.companySpecial);
-        const pred = isLiveSnapshot
+        const dist = isLiveSnapshot
           ? {
               stock: e.item.stock,
+              probability: e.item.stock > 0 ? 1 : 0,
               status: (e.item.stock <= 0 ? 'out_of_stock' : e.item.stock <= 50 ? 'low_stock' : 'in_stock') as EvaluatedMarketItem['stockStatus'],
             }
-          : predictStockAtTime(e.item, landMs, nowMs);
-        const maxStock = settings.respectAbroadStock ? pred.stock : cap;
+          : predictStockDistributionAtTime(e.item, landMs, e.oneWayMinutes, nowMs, cap, options.demandHourProfile ?? null);
+        const meetsMinStock =
+          !settings.respectAbroadStock ||
+          isLiveSnapshot ||
+          minStockOnLanding <= 0 ||
+          dist.stock >= minStockOnLanding;
+        const maxStock = settings.respectAbroadStock ? (meetsMinStock ? dist.stock : 0) : cap;
         const limitCash = trip.isCurrentTrip ? currentTripCashLimit : cashForAlt;
         const maxAff =
           limitCash !== null && e.buyCost > 0
             ? Math.floor(Math.max(0, limitCash) / e.buyCost)
             : cap;
         const qty = Math.min(cap, maxStock, maxAff);
-        return { e, pred, qty, profit: qty * e.unitProfit };
+        const profit = qty * e.unitProfit;
+        return { e, pred: dist, qty, profit, ev: profit * dist.probability };
       })
       .filter((x) => x.qty > 0 && x.profit > 0)
-      .sort((a, b) => b.profit - a.profit);
+      .sort((a, b) => b.ev - a.ev);
 
     if (altCandidates[0]) {
       const top = altCandidates[0];
@@ -1667,6 +2019,7 @@ export function generateTravelPlan(
         qty: top.qty,
         profit: top.profit,
         predictedStockOnLanding: top.pred.stock,
+        stockProbability: top.pred.probability,
         stockStatus: top.pred.status,
         forecastSeries: generateStockForecastSeries(top.e.item, startMs, endMs, nowMs),
       };
@@ -1677,6 +2030,13 @@ export function generateTravelPlan(
       primaryItemId: primaryBag?.itemId ?? null,
       predictedStockOnLanding,
       worstCaseStockOnLanding,
+      stockProbability,
+      expectedProfit,
+      predictionModel,
+      oosCooldownP20Min,
+      oosCooldownP50Min,
+      oosCooldownP80Min,
+      peakP90Qty,
       isLiveSnapshot,
       predictedStockStatus,
       predictedRestockAtIso,

@@ -52,13 +52,18 @@ describe('Cloudflare Worker backend', () => {
       (await worker.fetch(new Request('https://w.test/telemetry', { method: 'POST', headers: { Origin: 'https://evil.example' } }), BASE_ENV)).status,
     ).toBe(403);
 
-    // Preflight -> 204
+    // Arbitrary third-party .vercel.app origin -> 403 (prevents cross-site abuse)
+    expect(
+      (await worker.fetch(new Request('https://w.test/telemetry', { method: 'OPTIONS', headers: { Origin: 'https://evil-attacker.vercel.app' } }), BASE_ENV)).status,
+    ).toBe(403);
+
+    // Project's own Vercel preview preflight -> 204
     const pre = await worker.fetch(
-      new Request('https://w.test/telemetry', { method: 'OPTIONS', headers: { Origin: 'https://preview-12.vercel.app' } }),
+      new Request('https://w.test/telemetry', { method: 'OPTIONS', headers: { Origin: 'https://torn-travel-free-git-develop-piefoodapp.vercel.app' } }),
       BASE_ENV,
     );
     expect(pre.status).toBe(204);
-    expect(pre.headers.get('Access-Control-Allow-Origin')).toBe('https://preview-12.vercel.app');
+    expect(pre.headers.get('Access-Control-Allow-Origin')).toBe('https://torn-travel-free-git-develop-piefoodapp.vercel.app');
 
     // Wrong method -> 405
     expect(
@@ -184,6 +189,12 @@ describe('Cloudflare Worker backend', () => {
         ]);
       }
       if (url.includes('/items?select=id,name')) return jsonResponse([{ id: 273, name: 'Chamois Plushie' }]);
+      if (url.includes('prediction_shadow_scores')) {
+        return jsonResponse([
+          { v2_err_min: 1.5, v1_err_min: 11.2, prombot_err_min: 6.4 },
+          { v2_err_min: 3.5, v1_err_min: 8.8, prombot_err_min: null },
+        ]);
+      }
       return jsonResponse({});
     });
 
@@ -192,9 +203,24 @@ describe('Cloudflare Worker backend', () => {
       BASE_ENV,
     );
     expect(okRes.status).toBe(200);
-    const body = (await okRes.json()) as { velocity: Array<{ calibrated_confidence: number; item_name: string }> };
+    const body = (await okRes.json()) as {
+      velocity: Array<{ calibrated_confidence: number; item_name: string }>;
+      shadowLeaderboard: {
+        semiMarkovV2: { count: number; maeMin: number; hit5mPct: number; hit10mPct: number };
+        legacyIntervalV1: { count: number; maeMin: number };
+        prombot: { count: number; maeMin: number };
+      };
+    };
     expect(body.velocity[0].item_name).toBe('Chamois Plushie');
     expect(body.velocity[0].calibrated_confidence).toBe(0.94); // cv=0.1 -> 1 - 0.065 = 0.935 -> 0.94
+    expect(body.shadowLeaderboard.semiMarkovV2).toEqual({
+      count: 2,
+      maeMin: 2.5,
+      hit5mPct: 100,
+      hit10mPct: 100,
+    });
+    expect(body.shadowLeaderboard.legacyIntervalV1.maeMin).toBe(10);
+    expect(body.shadowLeaderboard.prombot.count).toBe(1);
   });
 
   it('guards /trigger and averages top 20 traders (never min+max/2)', async () => {
@@ -269,7 +295,7 @@ describe('Cloudflare Worker backend', () => {
       calledUrls.push(url);
       if (url.includes('get_db_health')) return jsonResponse({ db_bytes: 420 * 1024 * 1024 });
       if (url.includes('prombot')) return jsonResponse({ stocks: { swi: { update: 1700000000, stocks: [{ id: 273, name: 'Chamois', quantity: 5, cost: 400 }] } } });
-      if (url.includes('weav3r')) return jsonResponse({ items: [{ item_id: 273, item_name: 'Chamois', market_price: 20000 }] });
+      if (url.includes('weav3r')) return jsonResponse({ items: [{ item_id: 273, item_name: 'Chamois', market_price: 21000 }] });
       if (url.includes('tornflight.club')) return jsonResponse({ items: [{ item_id: 273, item_name: 'Chamois', fc_value: 19500 }] });
       if (url.includes('all_best')) return jsonResponse({ data: {} });
       if (url.includes('all_prices')) return jsonResponse({ data: [{ item_id: 273, item_name: 'Chamois', te_price: 20000 }] });
@@ -312,6 +338,16 @@ describe('Cloudflare Worker backend', () => {
     expect(calledUrls.some((u) => u.includes('upsert_market_prices'))).toBe(true);
     expect(calledUrls.some((u) => u.includes('upsert_flightclub_prices'))).toBe(true);
     expect(calledUrls.some((u) => u.includes('upsert_trader_prices'))).toBe(true);
+
+    // Repeating identical market payload must skip Supabase RPC write via fingerprint deduplication
+    const callsBeforeDup = calledUrls.length;
+    await worker.scheduled(
+      { scheduledTime: Date.parse('2026-12-29T00:40:00Z'), cron: '* * * * *' } as ScheduledEvent,
+      BASE_ENV,
+      {} as ExecutionContext,
+    );
+    expect(calledUrls.slice(callsBeforeDup).some((u) => u.includes('upsert_market_prices'))).toBe(false);
+    expect(calledUrls.slice(callsBeforeDup).some((u) => u.includes('ingest_stock_snapshot'))).toBe(false);
   });
 
   it('handles upstream failures, 3x stock-down email alerts, invalid trip outcomes, and missing env safely', async () => {
@@ -391,5 +427,22 @@ describe('Cloudflare Worker backend', () => {
     }
     expect(alertUrls.some((u) => u.includes('api.resend.com/emails'))).toBe(true);
     expect(alertUrls.some((u) => u.includes('log_poller_error'))).toBe(true);
+
+    // Secrets in poller errors must be redacted before writing to public-read poller_runs
+    let loggedErrBody = '';
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes('log_poller_error')) {
+        loggedErrBody = String(init?.body ?? '');
+        return jsonResponse({ ok: true });
+      }
+      throw new Error('upstream failed at https://api.torn.com/v2/torn/items?key=TOPSECRET999&x=1');
+    });
+    await worker.fetch(
+      new Request('https://w.test/trigger?job=cityshop', { headers: { Authorization: 'Bearer super-admin-secret' } }),
+      BASE_ENV,
+    );
+    expect(loggedErrBody).not.toContain('TOPSECRET999');
+    expect(loggedErrBody).toContain('[redacted]');
   });
 });

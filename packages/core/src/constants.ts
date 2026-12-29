@@ -187,6 +187,8 @@ export const DEFAULT_PLANNER_SETTINGS: PlannerSettings = {
   autoShiftHours: 12,
   preferredEndLocation: 'abroad',
   respectAbroadStock: true,
+  minStockProbability: 0.75,
+  minStockOnLanding: 1000,
   allowPausesForRestock: false,
   rehabTrip: false,
   returnBefore: {
@@ -211,7 +213,9 @@ export const DEFAULT_PLANNER_SETTINGS: PlannerSettings = {
   enabledCountries: [...COUNTRY_CODES],
   cashOnHand: null,
   maxCashPerTrip: null,
+  maxCarryFlightCash: null,
   blacklistedItemIds: [],
+  blacklistedOutboundItemIds: [],
   priceOverrides: {},
 };
 

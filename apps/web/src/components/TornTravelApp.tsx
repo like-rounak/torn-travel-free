@@ -8,6 +8,7 @@ import {
   DEFAULT_PLANNER_SETTINGS,
   generateTravelPlan,
   type CurrentTravelState,
+  type DemandHourProfileMap,
   type ForeignSellCatalogItem,
   type OutboundBuySource,
   type PlannerSettings,
@@ -54,6 +55,7 @@ const IDLE_TRAVEL: CurrentTravelState = {
 interface TornTravelAppProps {
   initialItems: TravelMarketItem[];
   initialForeignCatalog: ForeignSellCatalogItem[];
+  initialDemandProfile?: DemandHourProfileMap | null;
   initialBctPrice: number;
   initialSource: 'supabase' | 'live-fallback';
   initialFetchedAtIso: string;
@@ -62,12 +64,14 @@ interface TornTravelAppProps {
 export function TornTravelApp({
   initialItems,
   initialForeignCatalog,
+  initialDemandProfile = null,
   initialBctPrice,
   initialSource,
   initialFetchedAtIso,
 }: TornTravelAppProps) {
   const [items, setItems] = useState<TravelMarketItem[]>(initialItems);
   const [foreignCatalog, setForeignCatalog] = useState<ForeignSellCatalogItem[]>(initialForeignCatalog);
+  const [demandProfile, setDemandProfile] = useState<DemandHourProfileMap | null>(initialDemandProfile);
   const [betaEnabled, setBetaEnabled] = useState<boolean>(false);
   const [outboundBuySource, setOutboundBuySource] = useState<OutboundBuySource>('best_bulk');
   const [respectCityBuyCap, setRespectCityBuyCap] = useState<boolean>(true);
@@ -180,6 +184,7 @@ export function TornTravelApp({
             ...prev,
             ...saved,
             cashOnHand: null,
+            blacklistedOutboundItemIds: saved.blacklistedOutboundItemIds ?? [],
             returnBefore: { ...prev.returnBefore, ...(saved.returnBefore ?? {}) },
             enabledCategories: { ...prev.enabledCategories, ...(saved.enabledCategories ?? {}) },
           }));
@@ -224,6 +229,7 @@ export function TornTravelApp({
       const json = (await res.json()) as {
         items?: TravelMarketItem[];
         foreignCatalog?: ForeignSellCatalogItem[];
+        demandHourProfile?: DemandHourProfileMap | null;
         bctPrice?: number;
         source?: 'supabase' | 'live-fallback';
         fetchedAtIso?: string;
@@ -231,6 +237,7 @@ export function TornTravelApp({
       if (json.items) {
         setItems(json.items);
         if (json.foreignCatalog) setForeignCatalog(json.foreignCatalog);
+        if (json.demandHourProfile !== undefined) setDemandProfile(json.demandHourProfile);
         if (json.bctPrice) setBctPrice(json.bctPrice);
         if (json.source) setFeedSource(json.source);
         const ts = json.fetchedAtIso ?? new Date().toISOString();
@@ -345,6 +352,24 @@ export function TornTravelApp({
     [],
   );
 
+  const handleBlacklistOutbound = useCallback(
+    (id: number) => {
+      trackEvent('item_blacklist', 'outbound');
+      setSettings((prev) => {
+        const cur = prev.blacklistedOutboundItemIds ?? [];
+        if (cur.includes(id)) return prev;
+        const next = { ...prev, blacklistedOutboundItemIds: [...cur, id] };
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...next, cashOnHand: null }));
+        } catch {
+          // ignore
+        }
+        return next;
+      });
+    },
+    [],
+  );
+
   const handlePriceSourceChange = useCallback(
     (priceSource: PlannerSettings['priceSource']) => updateSettings({ priceSource }),
     [updateSettings],
@@ -395,6 +420,7 @@ export function TornTravelApp({
       generateTravelPlan(items, effectiveSettings, minuteBucket, {
         currentTravel: effectiveCurrentTravel,
         bctPrice,
+        demandHourProfile: demandProfile,
         timing: connected ? (user?.timing ?? null) : null,
         ...(betaEnabled
           ? {
@@ -411,6 +437,7 @@ export function TornTravelApp({
       minuteBucket,
       effectiveCurrentTravel,
       bctPrice,
+      demandProfile,
       connected,
       user?.timing,
       user?.bagItems,
@@ -421,10 +448,11 @@ export function TornTravelApp({
     ],
   );
 
-  // Record pending local trip intent when airborne (used strictly to diff outcome on return)
+  // Record pending local trip intent when airborne or just landed abroad (diffed on return flight)
   useEffect(() => {
     if (!connected || !user || !Array.isArray(user.bagItemIds)) return;
-    if (user.currentTravel.status !== 'flying_to' || !user.currentTravel.countryCode) return;
+    const status = user.currentTravel.status;
+    if ((status !== 'flying_to' && status !== 'in_abroad') || !user.currentTravel.countryCode) return;
     const existing = loadPendingTripIntent();
     if (existing && existing.countryCode === user.currentTravel.countryCode) return;
 
@@ -579,6 +607,7 @@ export function TornTravelApp({
           onToggleCityCap={() => setRespectCityBuyCap((v) => !v)}
           onToggleOption={updateSettings}
           onBlacklist={handleBlacklist}
+          onBlacklistOutbound={handleBlacklistOutbound}
         />
 
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-[335px_1fr_390px]">
@@ -597,7 +626,12 @@ export function TornTravelApp({
             manualTravel={manualTravel}
             onManualTravelChange={setManualTravel}
           />
-          <FiltersPanel items={items} settings={settings} onChange={updateSettings} />
+          <FiltersPanel
+            items={items}
+            foreignCatalog={foreignCatalog}
+            settings={settings}
+            onChange={updateSettings}
+          />
           <ItemsPanel
             items={items}
             evaluated={plan.evaluatedItems}

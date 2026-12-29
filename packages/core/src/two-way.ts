@@ -219,7 +219,7 @@ export function buildOutboundByCountry(
   foreignCatalog: ForeignSellCatalogItem[],
   settings: PlannerSettings,
 ): Map<CountryCode, ForeignSellCatalogItem[]> {
-  const blacklisted = new Set<number>(settings.blacklistedItemIds);
+  const blacklisted = new Set<number>(settings.blacklistedOutboundItemIds ?? []);
   const disabledIds = new Set<number>(settings.disabledItemIds);
   const map = new Map<CountryCode, ForeignSellCatalogItem[]>();
   for (const f of foreignCatalog) {
@@ -414,10 +414,16 @@ export function computeTwoWayTradePlan(
           respectCityBuyCap,
         );
 
-    const cashAfterOutbound =
+    const flyCashCap = settings.maxCarryFlightCash ?? null;
+    const minNull = (a: number | null, b: number | null): number | null =>
+      a === null ? b : b === null ? a : Math.min(a, b);
+    const remTotalAfterOut =
       cashBudget === null
         ? null
-        : Math.max(0, cashBudget - tripBct - outbound.totalCost + outbound.totalRevenue);
+        : Math.max(0, cashBudget - tripBct - outbound.totalCost);
+    const maxCarryWallet = minNull(remTotalAfterOut, flyCashCap);
+    const cashAfterOutbound =
+      maxCarryWallet === null ? null : maxCarryWallet + outbound.totalRevenue;
 
     const inboundGroup = inboundByCountry.get(cc) ?? [];
     const liveCandidates = inboundGroup.map((e) => ({

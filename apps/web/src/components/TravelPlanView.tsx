@@ -11,7 +11,9 @@ import {
   EyeOff,
   Flag,
   Flame,
+  Pause,
   Pill,
+  Plane,
   ShieldAlert,
   Syringe,
   Users,
@@ -42,6 +44,7 @@ import { trackEvent } from '@/lib/telemetry';
 import {
   CATEGORY_DOT,
   CATEGORY_TEXT,
+  COUNTRY_RING_COLOR,
   SHORT_BUY_SRC,
   SRC_BADGE,
   cashGradeClass,
@@ -75,6 +78,25 @@ interface TravelPlanViewProps {
   onToggleCityCap?: () => void;
   onToggleOption: (patch: Partial<Pick<PlannerSettings, 'showStockPrediction' | 'showAlternativeItem'>>) => void;
   onBlacklist: (itemId: number) => void;
+  onBlacklistOutbound?: (itemId: number) => void;
+}
+
+function ItemIcon({ itemId, size = 18, className = '' }: { itemId: number; size?: number; className?: string }) {
+  return (
+    <img
+      src={tornItemImageUrl(itemId)}
+      alt=""
+      width={size}
+      height={size}
+      loading="lazy"
+      decoding="async"
+      style={{ width: size, height: size, minWidth: size, maxWidth: 'none' }}
+      className={`shrink-0 object-contain ${className}`}
+      onError={(ev) => {
+        (ev.currentTarget as HTMLImageElement).style.display = 'none';
+      }}
+    />
+  );
 }
 
 /**
@@ -163,9 +185,11 @@ function SegmentSawtoothSvg({
 function PredictionTimeline({
   plan,
   settings,
+  hasActiveFlight,
 }: {
   plan: TravelPlanResult;
   settings: PlannerSettings;
+  hasActiveFlight: boolean;
 }) {
   const startMs = Date.parse(plan.windowStartIso);
   const totalMin = Math.max(1, plan.totalWindowMinutes);
@@ -185,7 +209,7 @@ function PredictionTimeline({
 
   return (
     <div className="overflow-x-auto border-b border-[#20242c] bg-[#0c0e11] px-5 py-4">
-      <div className="min-w-[680px]">
+      <div className="min-w-[860px]">
         {/* Top Axis with Flags + Deadline Markers */}
         <div className="relative mb-2 h-14">
           {/* Baseline endpoints */}
@@ -199,7 +223,17 @@ function PredictionTimeline({
 
           {/* Horizontal blue rail */}
           <div className="absolute right-0 bottom-4 left-0 h-[2px] bg-[#2a3954]" />
-          <div className="absolute bottom-[13px] left-0 h-2 w-2 rounded-full border border-[#4ade80] bg-[#0c0e11]" />
+          {hasActiveFlight ? (
+            <span
+              title="Currently in flight"
+              aria-label="In flight"
+              className="absolute bottom-[6px] -left-2.5 flex h-5 w-5 items-center justify-center rounded-full border border-[#3b82f6]/80 bg-[#162032] text-[#93c5fd]"
+            >
+              <Plane className="h-3 w-3" />
+            </span>
+          ) : (
+            <div className="absolute bottom-[13px] left-0 h-2 w-2 rounded-full border border-[#4ade80] bg-[#0c0e11]" />
+          )}
           <div className="absolute right-0 bottom-[13px] h-2 w-2 rounded-full border border-[#f87171] bg-[#0c0e11]" />
 
           {/* Player Cooldown / Bar / OC / War Indicators (always visible when available; dimmed if info-only) */}
@@ -216,6 +250,7 @@ function PredictionTimeline({
               >
                 <div className="flex flex-col items-center">
                   <span
+                    suppressHydrationWarning
                     className={`font-mono-num text-[10px] ${
                       ind.isEnforced ? meta.activeCls : 'text-[#677080]'
                     }`}
@@ -238,31 +273,66 @@ function PredictionTimeline({
           })}
 
           {/* Trip Nodes */}
-          {tripSlices.map(({ trip, land, dep, ret }) => (
-            <div key={trip.tripNumber}>
-              {/* Depart/Return tick dots */}
-              {dep > 0.5 && (
+          {tripSlices.map(({ trip, land, dep, ret }) => {
+            const waitMin = trip.waitMinutes ?? 0;
+            const pauseStart = Math.max(0, dep - waitMin);
+            const pauseMid = pauseStart + (dep - pauseStart) / 2;
+            const ringCls = trip.countryCode
+              ? COUNTRY_RING_COLOR[trip.countryCode]
+              : 'border-[#3b82f6]/80';
+
+            return (
+              <div key={trip.tripNumber}>
+                {/* Pause / Wait indicator on the rail before departing for a restock */}
+                {waitMin > 0 && (
+                  <>
+                    <div
+                      style={{
+                        left: pctOf(pauseStart),
+                        width: pctOf(Math.max(1, dep - pauseStart)),
+                      }}
+                      className="absolute bottom-[16px] h-[2px] bg-[#fbbf24]/70"
+                    />
+                    <div
+                      style={{ left: pctOf(pauseMid) }}
+                      title={`Wait ${formatDurationShort(waitMin)} in Torn for restock`}
+                      aria-label={`Wait ${formatDurationShort(waitMin)}`}
+                      className="absolute bottom-[6px] flex -translate-x-1/2 flex-col items-center"
+                    >
+                      <span className="font-mono-num mb-0.5 text-[10px] font-medium whitespace-nowrap text-[#fbbf24]">
+                        {formatDurationShort(waitMin)}
+                      </span>
+                      <span className="flex h-5 w-5 items-center justify-center rounded-full border border-[#fbbf24]/80 bg-[#1b160c] text-[#fbbf24]">
+                        <Pause className="h-2.5 w-2.5" />
+                      </span>
+                    </div>
+                  </>
+                )}
+                {/* Depart/Return tick dots */}
+                {dep > 0.5 && (
+                  <div
+                    style={{ left: pctOf(dep) }}
+                    className="absolute bottom-[13px] h-2 w-2 -translate-x-1/2 rounded-full border border-[#7c8596] bg-[#0c0e11]"
+                  />
+                )}
+                {!trip.isOneWayEnd && ret < totalMin - 0.5 && (
+                  <div
+                    style={{ left: pctOf(ret) }}
+                    className="absolute bottom-[13px] h-2 w-2 -translate-x-1/2 rounded-full border border-[#7c8596] bg-[#0c0e11]"
+                  />
+                )}
+                {/* Perfect circular country flag badge with country-matched border */}
                 <div
-                  style={{ left: pctOf(dep) }}
-                  className="absolute bottom-[13px] h-2 w-2 -translate-x-1/2 rounded-full border border-[#7c8596] bg-[#0c0e11]"
-                />
-              )}
-              {!trip.isOneWayEnd && ret < totalMin - 0.5 && (
-                <div
-                  style={{ left: pctOf(ret) }}
-                  className="absolute bottom-[13px] h-2 w-2 -translate-x-1/2 rounded-full border border-[#7c8596] bg-[#0c0e11]"
-                />
-              )}
-              {/* Flag landing node */}
-              <div
-                style={{ left: pctOf(land) }}
-                title={`#${trip.tripNumber} ${trip.countryName} · lands ${formatClock(trip.landAbroadAt ?? trip.departAt, settings.timeDisplay, settings.clockFormat)}`}
-                className="absolute bottom-[6px] -translate-x-1/2 rounded-full border border-[#3b82f6]/80 bg-[#111317] p-1"
-              >
-                <CountryFlag code={trip.countryCode} size="sm" />
+                  style={{ left: pctOf(land) }}
+                  suppressHydrationWarning
+                  title={`#${trip.tripNumber} ${trip.countryName} · lands ${formatClock(trip.landAbroadAt ?? trip.departAt, settings.timeDisplay, settings.clockFormat)}`}
+                  className={`absolute bottom-[3px] flex h-7 w-7 -translate-x-1/2 items-center justify-center overflow-hidden rounded-full border-2 bg-[#111317] ${ringCls}`}
+                >
+                  <CountryFlag code={trip.countryCode} variant="circle" />
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
 
         {/* Per-Trip Prediction Strip */}
@@ -286,18 +356,7 @@ function PredictionTimeline({
                     {formatClock(trip.landAbroadAt ?? trip.departAt, settings.timeDisplay, settings.clockFormat)}
                   </div>
                   {primaryId && (
-                    <img
-                      src={tornItemImageUrl(primaryId)}
-                      alt=""
-                      width={24}
-                      height={24}
-                      className="mt-0.5 h-6 w-6 object-contain"
-                      loading="lazy"
-                      decoding="async"
-                      onError={(ev) => {
-                        (ev.currentTarget as HTMLImageElement).style.display = 'none';
-                      }}
-                    />
+                    <ItemIcon itemId={primaryId} size={36} className="mt-1" />
                   )}
                   <div className="font-mono-num text-[11px] font-medium text-[#4ade80]">
                     +{formatMoney(trip.profit)}
@@ -312,9 +371,9 @@ function PredictionTimeline({
                           : 'live'}
                     </span>
                   </div>
-                  <div className="font-mono-num text-[11px] font-medium" style={{ color: primaryColor }}>
+                  <div className="font-mono-num text-[11px] font-medium leading-tight" style={{ color: primaryColor }}>
                     ~{trip.predictedStockOnLanding !== null && trip.predictedStockOnLanding !== undefined
-                      ? trip.predictedStockOnLanding.toLocaleString()
+                      ? trip.predictedStockOnLanding.toLocaleString('en-US')
                       : '?'}
                   </div>
                 </div>
@@ -338,15 +397,7 @@ function PredictionTimeline({
                     <div className="mx-auto mb-0.5 flex h-4 w-4 items-center justify-center rounded-full border border-[#282d38] text-[#7c8596]">
                       <ArrowDownUp className="h-2.5 w-2.5" />
                     </div>
-                    <img
-                      src={tornItemImageUrl(trip.alternativeItem.itemId)}
-                      alt=""
-                      className="mx-auto h-5 w-5 object-contain opacity-90"
-                      loading="lazy"
-                      onError={(ev) => {
-                        (ev.currentTarget as HTMLImageElement).style.display = 'none';
-                      }}
-                    />
+                    <ItemIcon itemId={trip.alternativeItem.itemId} size={28} className="mx-auto opacity-95" />
                     <div className="font-mono-num text-[10px] text-[#4ade80]/90">
                       +{formatMoney(trip.alternativeItem.profit)}
                     </div>
@@ -359,7 +410,7 @@ function PredictionTimeline({
                         ),
                       }}
                     >
-                      ~{trip.alternativeItem.predictedStockOnLanding?.toLocaleString() ?? '?'}
+                      ~{trip.alternativeItem.predictedStockOnLanding?.toLocaleString('en-US') ?? '?'}
                     </div>
                     {settings.showStockPrediction && (
                       <div className="mt-1">
@@ -383,8 +434,8 @@ function PredictionTimeline({
           <div
             style={{
               height:
-                (settings.showStockPrediction ? 142 : 88) +
-                (settings.showAlternativeItem ? (settings.showStockPrediction ? 118 : 76) : 0),
+                (settings.showStockPrediction ? 158 : 104) +
+                (settings.showAlternativeItem ? (settings.showStockPrediction ? 128 : 86) : 0),
             }}
           />
         </div>
@@ -404,6 +455,7 @@ export const TravelPlanView = memo(function TravelPlanView({
   onToggleCityCap,
   onToggleOption,
   onBlacklist,
+  onBlacklistOutbound,
 }: TravelPlanViewProps) {
   const [copied, setCopied] = useState(false);
 
@@ -458,17 +510,22 @@ export const TravelPlanView = memo(function TravelPlanView({
       'NetProfit',
       'ROI%',
     ];
+    const csvCell = (val: string | number): string => {
+      const s = String(val);
+      const neutralized = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+      return `"${neutralized.replace(/"/g, '""')}"`;
+    };
     const rows = plan.trips.map((t) => [
       t.tripNumber,
       t.currentPhase ?? (t.isRehab ? 'rehab' : t.isOneWayEnd ? 'final_one_way' : 'round_trip'),
-      t.countryName,
+      csvCell(t.countryName),
       ...(betaMode
         ? [
-            `"${(t.outboundItems ?? []).map((i) => `${i.qty}x ${i.itemName}`).join(' + ').replace(/"/g, '""')}"`,
+            csvCell((t.outboundItems ?? []).map((i) => `${i.qty}x ${i.itemName}`).join(' + ')),
             t.outboundProfit ?? 0,
           ]
         : []),
-      `"${t.items.map((i) => `${i.qty}x ${i.itemName}`).join(' + ').replace(/"/g, '""')}"`,
+      csvCell(t.items.map((i) => `${i.qty}x ${i.itemName}`).join(' + ')),
       t.totalQty,
       t.waitMinutes ?? 0,
       t.departAt,
@@ -626,13 +683,13 @@ export const TravelPlanView = memo(function TravelPlanView({
 
       {/* Inspired Stock Prediction Timeline */}
       {plan.trips.length > 0 && (settings.showStockPrediction || settings.showAlternativeItem) && (
-        <PredictionTimeline plan={plan} settings={settings} />
+        <PredictionTimeline plan={plan} settings={settings} hasActiveFlight={hasActiveFlight} />
       )}
 
       {/* Trip Ledger (mobile cards + desktop table) */}
       {plan.trips.length === 0 ? (
         <div className="px-5 py-12 text-center text-[13px] text-[#7c8596]">
-          No profitable trips fit this window, energy/nerve cap, cash limit, or filter set. Try widening E/N waste, raising Max. cash per trip, or toggling abroad stock.
+          No profitable trips fit this window, energy/nerve cap, cash limit, or filter set. Try lowering Min. stock on landing, widening E/N waste, raising Max. cash per trip, or toggling abroad stock.
         </div>
       ) : (
         <>
@@ -648,12 +705,15 @@ export const TravelPlanView = memo(function TravelPlanView({
                     <CountryFlag code={trip.countryCode} size="md" />
                     <span className="font-medium text-[#eceef2]">{trip.countryName}</span>
                     {trip.isCurrentTrip && (
-                      <span className="rounded bg-[#3b82f6]/15 px-1.5 py-0.5 text-[10px] font-medium text-[#93c5fd]">
-                        {trip.currentPhase === 'in_abroad'
-                          ? 'Abroad'
-                          : trip.currentPhase === 'returning'
-                            ? 'Returning'
-                            : 'In flight'}
+                      <span className="inline-flex items-center gap-1 rounded bg-[#3b82f6]/15 px-1.5 py-0.5 text-[10px] font-medium text-[#93c5fd]">
+                        {trip.currentPhase !== 'in_abroad' && <Plane className="h-2.5 w-2.5" />}
+                        <span>
+                          {trip.currentPhase === 'in_abroad'
+                            ? 'Abroad'
+                            : trip.currentPhase === 'returning'
+                              ? 'Returning'
+                              : 'In flight'}
+                        </span>
                       </span>
                     )}
                     {trip.isRehab && (
@@ -662,7 +722,8 @@ export const TravelPlanView = memo(function TravelPlanView({
                       </span>
                     )}
                     {(trip.waitMinutes ?? 0) > 0 && (
-                      <span className="font-mono-num rounded bg-[#fbbf24]/15 px-1.5 py-0.5 text-[10px] font-medium text-[#fbbf24]">
+                      <span className="font-mono-num inline-flex items-center gap-1 rounded bg-[#fbbf24]/15 px-1.5 py-0.5 text-[10px] font-medium text-[#fbbf24]">
+                        <Pause className="h-2.5 w-2.5" />
                         Wait {formatDurationShort(trip.waitMinutes!)}
                       </span>
                     )}
@@ -676,8 +737,8 @@ export const TravelPlanView = memo(function TravelPlanView({
                     )}
                   </div>
                 </div>
-                <div className="mb-1.5 flex items-center justify-between pl-4 text-[11px] text-[#7c8596]" suppressHydrationWarning>
-                  <span className="font-mono-num">
+                <div className="mb-1.5 flex items-center justify-between pl-4 text-[11px] text-[#7c8596]">
+                  <span className="font-mono-num" suppressHydrationWarning>
                     {formatClock(trip.departAt, settings.timeDisplay, settings.clockFormat)} →{' '}
                     {formatClock(trip.returnAt ?? trip.landAbroadAt, settings.timeDisplay, settings.clockFormat)} ·{' '}
                     {formatDurationShort(trip.durationMinutes)}
@@ -716,6 +777,7 @@ export const TravelPlanView = memo(function TravelPlanView({
                             <span className="rounded bg-[#3b82f6]/15 px-1 py-0.5 text-[9px] font-medium text-[#93c5fd]">
                               Carrying
                             </span>
+                            <ItemIcon itemId={ci.itemId} size={24} />
                             <span className="font-mono-num text-[#9aa3b2]">{ci.qty}×</span>
                             <span className="text-[#eceef2]">{ci.itemName}</span>
                             <span className="font-mono-num text-[10px] text-[#4ade80]">
@@ -740,6 +802,7 @@ export const TravelPlanView = memo(function TravelPlanView({
                             <div className="flex flex-wrap items-center gap-1.5">
                               <span className="text-[10px] font-medium uppercase text-[#fbbf24]">Out</span>
                               <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${CATEGORY_DOT[oi.category]}`} />
+                              <ItemIcon itemId={oi.itemId} size={24} />
                               <span className="font-mono-num text-[#9aa3b2]">{oi.qty}×</span>
                               <a
                                 href={tornBuyUrl(oi.itemId, oi.itemName, oi.buySource)}
@@ -756,6 +819,17 @@ export const TravelPlanView = memo(function TravelPlanView({
                               <span className="rounded bg-[#1a1d24] px-1 py-0.5 text-[9px] text-[#7c8596]">
                                 {oi.priceIsLive ? 'live BM' : '75%'}
                               </span>
+                              {onBlacklistOutbound && (
+                                <button
+                                  type="button"
+                                  onClick={() => onBlacklistOutbound(oi.itemId)}
+                                  aria-label={`Blacklist outbound ${oi.itemName}`}
+                                  title={`Blacklist outbound ${oi.itemName}`}
+                                  className="p-0.5 text-[#677080] hover:text-[#f87171]"
+                                >
+                                  <EyeOff className="h-3 w-3" />
+                                </button>
+                              )}
                             </div>
                             <div className="font-mono-num pl-7 text-[10px] text-[#7c8596]">
                               {formatMoney(oi.buyPrice)}
@@ -778,6 +852,7 @@ export const TravelPlanView = memo(function TravelPlanView({
                       <div key={bi.itemId} className="flex items-center gap-1.5">
                         {betaMode && <span className="text-[10px] font-medium uppercase text-[#4ade80]">In</span>}
                         <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${CATEGORY_DOT[bi.category]}`} />
+                        <ItemIcon itemId={bi.itemId} size={24} />
                         <span className="font-mono-num text-[#9aa3b2]">{bi.qty}×</span>
                         <span className={CATEGORY_TEXT[bi.category]}>{bi.itemName}</span>
                         {bi.usedBonusSlot && <span className="font-mono-num text-[10px] text-[#7c8596]">+5</span>}
@@ -795,7 +870,7 @@ export const TravelPlanView = memo(function TravelPlanView({
                     <a
                       href="https://www.torn.com/page.php?sid=travel"
                       target="_blank"
-                      rel="noreferrer"
+                      rel="noreferrer noopener"
                       onClick={() => trackEvent('travel_link_click', 'mobile')}
                       className="inline-flex items-center gap-1 text-[11px] text-[#93c5fd] hover:underline"
                     >
@@ -841,12 +916,15 @@ export const TravelPlanView = memo(function TravelPlanView({
                       <CountryFlag code={trip.countryCode} size="md" />
                       <span className="font-medium text-[#eceef2]">{trip.countryName}</span>
                       {trip.isCurrentTrip && (
-                        <span className="rounded bg-[#3b82f6]/15 px-1.5 py-0.5 text-[11px] font-medium text-[#93c5fd]">
-                          {trip.currentPhase === 'in_abroad'
-                            ? 'Abroad'
-                            : trip.currentPhase === 'returning'
-                              ? 'Returning'
-                              : 'In flight'}
+                        <span className="inline-flex items-center gap-1 rounded bg-[#3b82f6]/15 px-1.5 py-0.5 text-[11px] font-medium text-[#93c5fd]">
+                          {trip.currentPhase !== 'in_abroad' && <Plane className="h-3 w-3" />}
+                          <span>
+                            {trip.currentPhase === 'in_abroad'
+                              ? 'Abroad'
+                              : trip.currentPhase === 'returning'
+                                ? 'Returning'
+                                : 'In flight'}
+                          </span>
                         </span>
                       )}
                       {trip.isRehab && (
@@ -855,7 +933,8 @@ export const TravelPlanView = memo(function TravelPlanView({
                         </span>
                       )}
                       {(trip.waitMinutes ?? 0) > 0 && (
-                        <span className="font-mono-num rounded bg-[#fbbf24]/15 px-1.5 py-0.5 text-[11px] font-medium text-[#fbbf24]">
+                        <span className="font-mono-num inline-flex items-center gap-1 rounded bg-[#fbbf24]/15 px-1.5 py-0.5 text-[11px] font-medium text-[#fbbf24]">
+                          <Pause className="h-3 w-3" />
                           Wait {formatDurationShort(trip.waitMinutes!)}
                         </span>
                       )}
@@ -868,7 +947,7 @@ export const TravelPlanView = memo(function TravelPlanView({
                         <a
                           href="https://www.torn.com/page.php?sid=travel"
                           target="_blank"
-                          rel="noreferrer"
+                          rel="noreferrer noopener"
                           onClick={() => trackEvent('travel_link_click', 'classic')}
                           title="Open Torn travel agency"
                           className="inline-flex items-center gap-0.5 text-[11px] text-[#93c5fd] hover:underline"
@@ -882,11 +961,11 @@ export const TravelPlanView = memo(function TravelPlanView({
                       <div className="mt-0.5 pl-7 text-[11px] text-[#7c8596]">{trip.note}</div>
                     )}
                   </td>
-                  <td className="font-mono-num px-3 py-3 align-top whitespace-nowrap text-[#9aa3b2]" suppressHydrationWarning>
-                    <div>
+                  <td className="font-mono-num px-3 py-3 align-top whitespace-nowrap text-[#9aa3b2]">
+                    <div suppressHydrationWarning>
                       {formatClock(trip.departAt, settings.timeDisplay, settings.clockFormat)}
                       <span className="mx-1 text-[#4c5463]">→</span>
-                      <span className="text-[#eceef2]">
+                      <span className="text-[#eceef2]" suppressHydrationWarning>
                         {formatClock(
                           trip.returnAt ?? trip.landAbroadAt,
                           settings.timeDisplay,
@@ -894,7 +973,7 @@ export const TravelPlanView = memo(function TravelPlanView({
                         )}
                       </span>
                     </div>
-                    <div className="text-[11px] text-[#7c8596]">
+                    <div className="text-[11px] text-[#7c8596]" suppressHydrationWarning>
                       {formatDurationShort(trip.durationMinutes)}
                       {trip.landAbroadAt && !trip.isOneWayEnd && trip.currentPhase !== 'in_abroad'
                         ? ` · land ${formatClock(trip.landAbroadAt, settings.timeDisplay, settings.clockFormat)}`
@@ -914,6 +993,7 @@ export const TravelPlanView = memo(function TravelPlanView({
                               <span className="rounded bg-[#3b82f6]/15 px-1 py-0.5 text-[9px] font-medium text-[#93c5fd]">
                                 Carrying
                               </span>
+                              <ItemIcon itemId={ci.itemId} size={24} />
                               <span className="font-mono-num text-[#9aa3b2]">{ci.qty}×</span>
                               <span className="text-[#eceef2]">{ci.itemName}</span>
                               <span className={`font-mono-num text-[11px] ${ci.sellableHere ? 'text-[#4ade80]' : 'text-[#677080]'}`}>
@@ -937,6 +1017,7 @@ export const TravelPlanView = memo(function TravelPlanView({
                             <div key={oi.itemId} className="flex flex-col whitespace-nowrap">
                               <div className="inline-flex items-center gap-1.5">
                                 <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${CATEGORY_DOT[oi.category]}`} />
+                                <ItemIcon itemId={oi.itemId} size={24} />
                                 <span className="font-mono-num text-[#9aa3b2]">{oi.qty}×</span>
                                 <a
                                   href={tornBuyUrl(oi.itemId, oi.itemName, oi.buySource)}
@@ -953,6 +1034,17 @@ export const TravelPlanView = memo(function TravelPlanView({
                                 <span className="rounded bg-[#1a1d24] px-1 py-0.5 text-[9px] text-[#7c8596]">
                                   {oi.priceIsLive ? 'live BM' : '75%'}
                                 </span>
+                                {onBlacklistOutbound && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onBlacklistOutbound(oi.itemId)}
+                                    aria-label={`Blacklist outbound ${oi.itemName}`}
+                                    title={`Blacklist outbound ${oi.itemName}`}
+                                    className="opacity-0 transition group-hover:opacity-100 text-[#677080] hover:text-[#f87171]"
+                                  >
+                                    <EyeOff className="h-3 w-3" />
+                                  </button>
+                                )}
                               </div>
                               <div className="font-mono-num pl-3 text-[11px] text-[#7c8596]">
                                 {formatMoney(oi.buyPrice)}
@@ -981,6 +1073,7 @@ export const TravelPlanView = memo(function TravelPlanView({
                             className="inline-flex items-center gap-1.5 whitespace-nowrap"
                           >
                             <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${CATEGORY_DOT[bi.category]}`} />
+                            <ItemIcon itemId={bi.itemId} size={24} />
                             <span className="font-mono-num text-[#9aa3b2]">{bi.qty}×</span>
                             <span className={CATEGORY_TEXT[bi.category]}>{bi.itemName}</span>
                             {bi.usedBonusSlot && (

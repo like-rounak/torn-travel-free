@@ -12,6 +12,8 @@
   "dependencies": {
     "@supabase/supabase-js": "^2.49.4",
     "@torn-travel/core": "workspace:*",
+    "@vercel/analytics": "^2.0.1",
+    "@vercel/speed-insights": "^2.1.1",
     "lucide-react": "^0.511.0",
     "next": "^15.3.2",
     "react": "^19.1.0",
