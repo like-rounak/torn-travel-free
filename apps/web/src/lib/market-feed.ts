@@ -6,6 +6,7 @@ import {
   mergeStockSources,
   normalizeWeav3rPrices,
   type CountryCode,
+  type DemandDowHourProfile,
   type DemandHourProfileMap,
   type ForeignSellCatalogItem,
   type RawTravelResponse,
@@ -18,10 +19,48 @@ export interface MarketFeedResult {
   items: TravelMarketItem[];
   foreignCatalog: ForeignSellCatalogItem[];
   demandHourProfile?: DemandHourProfileMap | null;
+  demandDowHourProfile?: DemandDowHourProfile | null;
   bctPrice: number;
   source: 'supabase' | 'live-fallback';
   fetchedAtIso: string;
+  etag?: string;
   notice?: string;
+}
+
+function roundNum(val: unknown, decimals = 3): number {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return 0;
+  const f = 10 ** decimals;
+  return Math.round(n * f) / f;
+}
+
+function optRoundNum(val: unknown, decimals = 3): number | null {
+  if (val === null || val === undefined) return null;
+  const n = Number(val);
+  if (!Number.isFinite(n)) return null;
+  const f = 10 ** decimals;
+  return Math.round(n * f) / f;
+}
+
+/** Deterministic FNV-1a weak ETag fingerprint over mutable stock/price/model state (ignores fetchedAtIso). */
+function computeFeedEtag(feed: Omit<MarketFeedResult, 'etag'>): string {
+  let h = 0x811c9dc5;
+  const feedStr = (s: string) => {
+    for (let i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 0x01000193);
+    }
+  };
+  feedStr(`${feed.source}|${feed.bctPrice}|${feed.items.length}|${feed.foreignCatalog.length}|`);
+  for (const it of feed.items) {
+    feedStr(
+      `${it.country_code}:${it.item_id}:${it.stock}:${it.cost}:${it.market_price ?? ''}:${it.bazaar_average ?? ''}:${it.trader_price ?? ''}:${it.flightclub_price ?? ''}:${it.ewma_drain_ratio ?? ''}:${it.weibull_shape_k ?? ''}|`,
+    );
+  }
+  for (const fc of feed.foreignCatalog) {
+    feedStr(`${fc.country_code}:${fc.item_id}:${fc.live_cost ?? ''}:${fc.market_price ?? ''}|`);
+  }
+  return `W/"${(h >>> 0).toString(36)}-${feed.items.length}"`;
 }
 
 async function fetchLiveFallback(notice?: string): Promise<MarketFeedResult> {
@@ -99,7 +138,15 @@ async function fetchLiveFallback(notice?: string): Promise<MarketFeedResult> {
     })
     .filter((x): x is TravelMarketItem => x !== null);
 
-  return { items, foreignCatalog: [], bctPrice, source: 'live-fallback', fetchedAtIso: nowIso, notice };
+  const base: Omit<MarketFeedResult, 'etag'> = {
+    items,
+    foreignCatalog: [],
+    bctPrice,
+    source: 'live-fallback',
+    fetchedAtIso: nowIso,
+    notice,
+  };
+  return { ...base, etag: computeFeedEtag(base) };
 }
 
 const SUPABASE_CACHE_TTL_MS = 20_000;
@@ -133,7 +180,7 @@ async function loadMarketFeedUncached(): Promise<MarketFeedResult> {
     return fetchLiveFallback('Using direct live feeds (Supabase env not configured).');
   }
 
-  const [marketRes, bctRes, foreignRes, profileRes] = await Promise.all([
+  const [marketRes, bctRes, foreignRes, profileRes, dowRes] = await Promise.all([
     client.from('v_travel_market').select('*').order('country_sort_order', { ascending: true }),
     client
       .from('market_prices')
@@ -142,6 +189,7 @@ async function loadMarketFeedUncached(): Promise<MarketFeedResult> {
       .maybeSingle(),
     client.from('v_foreign_sell_catalog').select('*'),
     client.from('demand_hour_profile').select('scope, scope_key, utc_hour, drain_multiplier'),
+    client.from('demand_dow_hour_profile').select('utc_dow, utc_hour, drain_multiplier'),
   ]);
 
   let demandHourProfile: DemandHourProfileMap | null = null;
@@ -152,14 +200,27 @@ async function loadMarketFeedUncached(): Promise<MarketFeedResult> {
       const h = Number(row.utc_hour);
       const m = Number(row.drain_multiplier);
       if (!Number.isInteger(h) || h < 0 || h > 23 || !Number.isFinite(m) || m <= 0) continue;
-      if (row.scope === 'global') globalArr[h] = m;
+      if (row.scope === 'global') globalArr[h] = roundNum(m, 3);
       else if (row.scope === 'country' && typeof row.scope_key === 'string') {
         const cc = row.scope_key as CountryCode;
         if (!byCountry[cc]) byCountry[cc] = new Array<number>(24).fill(1);
-        byCountry[cc]![h] = m;
+        byCountry[cc]![h] = roundNum(m, 3);
       }
     }
     demandHourProfile = { global: globalArr, byCountry };
+  }
+
+  let demandDowHourProfile: DemandDowHourProfile | null = null;
+  if (!dowRes.error && Array.isArray(dowRes.data) && dowRes.data.length > 0) {
+    const matrix: number[][] = Array.from({ length: 7 }, () => new Array<number>(24).fill(1));
+    for (const row of dowRes.data) {
+      const d = Number(row.utc_dow);
+      const h = Number(row.utc_hour);
+      const m = Number(row.drain_multiplier);
+      if (!Number.isInteger(d) || d < 0 || d > 6 || !Number.isInteger(h) || h < 0 || h > 23) continue;
+      if (Number.isFinite(m) && m >= 0.5 && m <= 2.2) matrix[d][h] = roundNum(m, 3);
+    }
+    demandDowHourProfile = matrix;
   }
 
   if (marketRes.error || !marketRes.data || marketRes.data.length === 0) {
@@ -172,83 +233,58 @@ async function loadMarketFeedUncached(): Promise<MarketFeedResult> {
     bctRes.data?.market_price ?? bctRes.data?.bazaar_average ?? DEFAULT_BCT_PRICE,
   );
 
-  return {
+  const base: Omit<MarketFeedResult, 'etag'> = {
     items: marketRes.data.map((row) => ({
       ...row,
       cost: Number(row.cost ?? 0),
-      market_price: row.market_price !== null ? Number(row.market_price) : null,
-      bazaar_average: row.bazaar_average !== null ? Number(row.bazaar_average) : null,
-      lowest_price: row.lowest_price !== null ? Number(row.lowest_price) : null,
-      trader_price: row.trader_price !== null && row.trader_price !== undefined ? Number(row.trader_price) : null,
-      flightclub_price: row.flightclub_price !== null && row.flightclub_price !== undefined ? Number(row.flightclub_price) : null,
-      city_shop_price: row.city_shop_price !== null && row.city_shop_price !== undefined ? Number(row.city_shop_price) : null,
-      avg_drain_per_min: Number(row.avg_drain_per_min ?? 0),
-      avg_restock_qty: Number(row.avg_restock_qty ?? 0),
-      last_restock_qty: row.last_restock_qty !== null && row.last_restock_qty !== undefined ? Number(row.last_restock_qty) : null,
-      restock_interval_stddev_min:
-        row.restock_interval_stddev_min !== null && row.restock_interval_stddev_min !== undefined
-          ? Number(row.restock_interval_stddev_min)
-          : null,
-      avg_stock_duration_min:
-        row.avg_stock_duration_min !== null && row.avg_stock_duration_min !== undefined
-          ? Number(row.avg_stock_duration_min)
-          : null,
-      last_stock_duration_min:
-        row.last_stock_duration_min !== null && row.last_stock_duration_min !== undefined
-          ? Number(row.last_stock_duration_min)
-          : null,
+      market_price: optRoundNum(row.market_price, 0),
+      bazaar_average: optRoundNum(row.bazaar_average, 0),
+      lowest_price: optRoundNum(row.lowest_price, 0),
+      trader_price: optRoundNum(row.trader_price, 0),
+      flightclub_price: optRoundNum(row.flightclub_price, 0),
+      city_shop_price: optRoundNum(row.city_shop_price, 0),
+      avg_drain_per_min: roundNum(row.avg_drain_per_min, 3),
+      avg_restock_qty: roundNum(row.avg_restock_qty, 0),
+      last_restock_qty: optRoundNum(row.last_restock_qty, 0),
+      restock_interval_stddev_min: optRoundNum(row.restock_interval_stddev_min, 2),
+      avg_stock_duration_min: optRoundNum(row.avg_stock_duration_min, 2),
+      last_stock_duration_min: optRoundNum(row.last_stock_duration_min, 2),
       cycle_samples: Number(row.cycle_samples ?? 0),
-      confidence: Number(row.confidence ?? 0),
-      oos_cooldown_p20_min:
-        row.oos_cooldown_p20_min !== null && row.oos_cooldown_p20_min !== undefined
-          ? Number(row.oos_cooldown_p20_min)
-          : null,
-      oos_cooldown_p50_min:
-        row.oos_cooldown_p50_min !== null && row.oos_cooldown_p50_min !== undefined
-          ? Number(row.oos_cooldown_p50_min)
-          : null,
-      oos_cooldown_p80_min:
-        row.oos_cooldown_p80_min !== null && row.oos_cooldown_p80_min !== undefined
-          ? Number(row.oos_cooldown_p80_min)
-          : null,
-      oos_cooldown_mad_min:
-        row.oos_cooldown_mad_min !== null && row.oos_cooldown_mad_min !== undefined
-          ? Number(row.oos_cooldown_mad_min)
-          : null,
+      confidence: roundNum(row.confidence, 2),
+      oos_cooldown_p20_min: optRoundNum(row.oos_cooldown_p20_min, 2),
+      oos_cooldown_p50_min: optRoundNum(row.oos_cooldown_p50_min, 2),
+      oos_cooldown_p80_min: optRoundNum(row.oos_cooldown_p80_min, 2),
+      oos_cooldown_mad_min: optRoundNum(row.oos_cooldown_mad_min, 2),
       oos_samples: Number(row.oos_samples ?? 0),
-      peak_p90_qty:
-        row.peak_p90_qty !== null && row.peak_p90_qty !== undefined
-          ? Number(row.peak_p90_qty)
-          : null,
+      peak_p90_qty: optRoundNum(row.peak_p90_qty, 0),
       restock_qty_censored: Boolean(row.restock_qty_censored),
-      model_mae_min:
-        row.model_mae_min !== null && row.model_mae_min !== undefined
-          ? Number(row.model_mae_min)
-          : null,
-      interval_mae_min:
-        row.interval_mae_min !== null && row.interval_mae_min !== undefined
-          ? Number(row.interval_mae_min)
-          : null,
-      prombot_mae_min:
-        row.prombot_mae_min !== null && row.prombot_mae_min !== undefined
-          ? Number(row.prombot_mae_min)
-          : null,
-      prombot_blend_weight: Number(row.prombot_blend_weight ?? 0),
+      model_mae_min: optRoundNum(row.model_mae_min, 2),
+      interval_mae_min: optRoundNum(row.interval_mae_min, 2),
+      prombot_mae_min: optRoundNum(row.prombot_mae_min, 2),
+      prombot_blend_weight: roundNum(row.prombot_blend_weight, 2),
+      weibull_shape_k: optRoundNum(row.weibull_shape_k, 3),
+      weibull_scale_lam: optRoundNum(row.weibull_scale_lam, 2),
+      conformal_q_low_min: optRoundNum(row.conformal_q_low_min, 2),
+      conformal_q_high_min: optRoundNum(row.conformal_q_high_min, 2),
+      conformal_coverage_pct: optRoundNum(row.conformal_coverage_pct, 1),
+      ewma_drain_ratio: optRoundNum(row.ewma_drain_ratio, 3) ?? 1,
     })) as TravelMarketItem[],
     demandHourProfile,
+    demandDowHourProfile,
     foreignCatalog: (foreignRes.data ?? []).map((row) => ({
       ...row,
-      shop_buy_price: row.shop_buy_price !== null ? Number(row.shop_buy_price) : null,
-      static_sell_price: Number(row.static_sell_price ?? 0),
-      live_cost: row.live_cost !== null ? Number(row.live_cost) : null,
-      live_stock: row.live_stock !== null ? Number(row.live_stock) : null,
-      market_price: row.market_price !== null ? Number(row.market_price) : null,
-      bazaar_average: row.bazaar_average !== null ? Number(row.bazaar_average) : null,
-      lowest_price: row.lowest_price !== null ? Number(row.lowest_price) : null,
-      city_buy_price: row.city_buy_price !== null ? Number(row.city_buy_price) : null,
+      shop_buy_price: optRoundNum(row.shop_buy_price, 0),
+      static_sell_price: roundNum(row.static_sell_price, 0),
+      live_cost: optRoundNum(row.live_cost, 0),
+      live_stock: optRoundNum(row.live_stock, 0),
+      market_price: optRoundNum(row.market_price, 0),
+      bazaar_average: optRoundNum(row.bazaar_average, 0),
+      lowest_price: optRoundNum(row.lowest_price, 0),
+      city_buy_price: optRoundNum(row.city_buy_price, 0),
     })) as ForeignSellCatalogItem[],
     bctPrice: Number.isFinite(bctPrice) && bctPrice > 0 ? bctPrice : DEFAULT_BCT_PRICE,
     source: 'supabase',
     fetchedAtIso: new Date().toISOString(),
   };
+  return { ...base, etag: computeFeedEtag(base) };
 }

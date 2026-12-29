@@ -10,6 +10,7 @@ export default async function HomePage() {
       initialItems={feed.items}
       initialForeignCatalog={feed.foreignCatalog}
       initialDemandProfile={feed.demandHourProfile ?? null}
+      initialDemandDowProfile={feed.demandDowHourProfile ?? null}
       initialBctPrice={feed.bctPrice}
       initialSource={feed.source}
       initialFetchedAtIso={feed.fetchedAtIso}

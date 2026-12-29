@@ -54,6 +54,9 @@ export function SiteFooter() {
         </div>
 
         <nav className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1.5" aria-label="Footer">
+          <Link href="/userscript" className="transition hover:text-[#eceef2]">
+            Userscript
+          </Link>
           <Link href="/privacy" className="transition hover:text-[#eceef2]">
             Privacy
           </Link>

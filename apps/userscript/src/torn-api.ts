@@ -1,6 +1,7 @@
 import {
   EXTERNAL_APIS,
   parseTornProfileStatus,
+  type MarketListing,
   type TornKeyTier,
   type UserTravelStatus,
 } from '@torn-travel/core';
@@ -30,6 +31,13 @@ interface RankedWarsV2Response {
   error?: { code?: number; error?: string };
 }
 
+interface ItemMarketV2Response {
+  itemmarket?:
+    | { listings?: Array<{ price?: number; amount?: number; cost?: number; quantity?: number }> }
+    | Array<{ price?: number; amount?: number; cost?: number; quantity?: number }>;
+  error?: { code?: number; error?: string };
+}
+
 export class TornApiError extends Error {
   readonly code?: number;
   readonly fatalKey: boolean;
@@ -39,9 +47,7 @@ export class TornApiError extends Error {
     super(message);
     this.name = 'TornApiError';
     this.code = code;
-    // Torn API rule compliance: immediately stop calling empty, invalid, fedded, inactive, or paused keys.
     this.fatalKey = code === 1 || code === 2 || code === 10 || code === 13 || code === 18;
-    // Back off gently on rate limits, IP blocks, API downtime, or daily read limits.
     this.rateLimited = code === 5 || code === 8 || code === 9 || code === 14;
   }
 }
@@ -93,7 +99,7 @@ export async function fetchTornUserSnapshot(apiKey: string): Promise<{
           : [
               { tier: 'limited', selections: 'profile,basic,travel,money,perks,bars,cooldowns', label: 'Limited Access' },
               { tier: 'minimal', selections: 'profile,basic,travel,perks,bars,cooldowns', label: 'Minimal Access' },
-              { tier: 'public', selections: 'profile,basic', label: 'Public Only' },
+              { tier: 'public', selections: 'profile,basic', label: accessType ?? 'Public Only' },
             ];
 
   let lastError = 'Failed to verify API key with Torn.';
@@ -195,4 +201,37 @@ export async function fetchTornUserSnapshot(apiKey: string): Promise<{
   }
 
   throw new Error(lastError);
+}
+
+/**
+ * Fetches live Torn v2 Item Market listings sorted ascending for unique weapons/armor.
+ * Called strictly when BETA + API key + in_torn + visible tab (max 12 items / 3 min).
+ */
+export async function fetchItemMarketListings(
+  apiKey: string,
+  itemId: number,
+): Promise<MarketListing[]> {
+  if (!Number.isInteger(itemId) || itemId <= 0) return [];
+  const encodedKey = encodeURIComponent(apiKey.trim());
+  const data = await httpGetJson<ItemMarketV2Response>(
+    `${EXTERNAL_APIS.TORN_API_V2}/market/${itemId}/itemmarket?limit=30&key=${encodedKey}`,
+  );
+  if (data.error) {
+    throw new TornApiError(data.error.error || `Torn API Error #${data.error.code}`, data.error.code);
+  }
+  const rawList = Array.isArray(data.itemmarket)
+    ? data.itemmarket
+    : Array.isArray(data.itemmarket?.listings)
+      ? data.itemmarket!.listings!
+      : [];
+  const listings: MarketListing[] = [];
+  for (const row of rawList) {
+    const price = Number(row.price ?? row.cost ?? 0);
+    const amount = Number(row.amount ?? row.quantity ?? 0);
+    if (Number.isFinite(price) && price > 0 && Number.isFinite(amount) && amount > 0) {
+      listings.push({ price: Math.round(price), amount: Math.floor(amount) });
+    }
+  }
+  listings.sort((a, b) => a.price - b.price);
+  return listings;
 }

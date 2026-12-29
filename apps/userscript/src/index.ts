@@ -2,28 +2,53 @@ import {
   DEFAULT_BCT_PRICE,
   DEFAULT_PLANNER_SETTINGS,
   generateTravelPlan,
+  isUniqueOutboundEquip,
+  type DemandDowHourProfile,
+  type DemandHourProfileMap,
   type ForeignSellCatalogItem,
+  type MarketListing,
   type PlannerSettings,
+  type StockLiquidity,
   type TravelMarketItem,
   type TravelPlanResult,
   type UserTravelStatus,
 } from '@torn-travel/core';
-import { getActiveApiKey, httpGetJson, storageGet, storageRemove, storageSet } from './platform';
+import {
+  getActiveApiKey,
+  httpGetJsonWithEtag,
+  storageGet,
+  storageRemove,
+  storageSet,
+  triggerOptInAlert,
+} from './platform';
 import { decodeSettingsCode } from './settings-codec';
-import { TornApiError, fetchTornUserSnapshot } from './torn-api';
-import { TornTravelHud } from './ui/hud';
+import { TornApiError, fetchItemMarketListings, fetchTornUserSnapshot } from './torn-api';
+import { TornTravelHud, type AlertPrefs } from './ui/hud';
 import { syncPageBadges } from './ui/page-badges';
 
 const MARKET_FEED_URL = 'https://torn-travel-free.vercel.app/api/market';
 const POLL_MS = 60_000;
 const MARKET_CACHE_MS = 60_000;
+const LISTING_POLL_COOLDOWN_MS = 180_000;
+const MAX_LISTINGS_PER_POLL = 12;
 
 interface MarketFeedPayload {
   items: TravelMarketItem[];
   foreignCatalog?: ForeignSellCatalogItem[];
+  demandHourProfile?: DemandHourProfileMap | null;
+  demandDowHourProfile?: DemandDowHourProfile | null;
   bctPrice?: number;
   fetchedAtIso?: string;
 }
+
+const DEFAULT_ALERTS: AlertPrefs = {
+  landing: false,
+  barsFull: false,
+  restockReady: false,
+  sound: true,
+  vibrate: false,
+  notify: false,
+};
 
 function loadSettings(): { settings: PlannerSettings; hasSaved: boolean } {
   const raw = storageGet('settings');
@@ -35,6 +60,7 @@ function loadSettings(): { settings: PlannerSettings; hasSaved: boolean } {
         ...DEFAULT_PLANNER_SETTINGS,
         ...parsed,
         cashOnHand: null,
+        minStockProbability: 0.75,
         returnBefore: { ...DEFAULT_PLANNER_SETTINGS.returnBefore, ...(parsed.returnBefore ?? {}) },
         enabledCategories: { ...DEFAULT_PLANNER_SETTINGS.enabledCategories, ...(parsed.enabledCategories ?? {}) },
       },
@@ -49,6 +75,31 @@ function saveSettings(settings: PlannerSettings): void {
   storageSet('settings', JSON.stringify({ ...settings, cashOnHand: null }));
 }
 
+function loadAlerts(): AlertPrefs {
+  const raw = storageGet('alerts');
+  if (!raw) return { ...DEFAULT_ALERTS };
+  try {
+    return { ...DEFAULT_ALERTS, ...(JSON.parse(raw) as Partial<AlertPrefs>) };
+  } catch {
+    return { ...DEFAULT_ALERTS };
+  }
+}
+
+function loadCachedMarket(): { payload: MarketFeedPayload | null; etag: string | null } {
+  const etag = storageGet('marketEtag');
+  const raw = storageGet('marketCache');
+  if (!raw) return { payload: null, etag };
+  try {
+    const parsed = JSON.parse(raw) as MarketFeedPayload;
+    if (Array.isArray(parsed.items) && parsed.items.length > 0) {
+      return { payload: parsed, etag };
+    }
+  } catch {
+    // ignore corrupt cache
+  }
+  return { payload: null, etag: null };
+}
+
 function bootstrap(): void {
   const initial = loadSettings();
   let settings: PlannerSettings = initial.settings;
@@ -57,16 +108,67 @@ function bootstrap(): void {
 
   let betaMode = storageGet('beta') === '1';
   let badgesEnabled = storageGet('badges') !== '0';
-  let marketFeed: MarketFeedPayload | null = null;
+  let liquidityFilter: 'all' | StockLiquidity = (storageGet('liqFilter') as 'all' | StockLiquidity) || 'all';
+  let alerts: AlertPrefs = loadAlerts();
+
+  const cachedBoot = loadCachedMarket();
+  let marketFeed: MarketFeedPayload | null = cachedBoot.payload;
+  let marketEtag: string | null = cachedBoot.etag;
+  let etagHit = false;
   let lastMarketFetchMs = 0;
+
   let user: UserTravelStatus | null = null;
   let plan: TravelPlanResult | null = null;
+  let marketListingsByItem: Record<number, MarketListing[]> = {};
+  let lastListingPollMs = 0;
   let loading = false;
-  let statusMessage: string | null = null;
   let errorMessage: string | null = null;
   let pollPaused = false;
   let rateLimitUntilMs = 0;
-  let badgeTimer: number | null = null;
+  let badgeRafPending = false;
+  const firedAlerts = new Set<string>();
+
+  const checkAlerts = () => {
+    if (!alerts.landing && !alerts.barsFull && !alerts.restockReady) return;
+    if (alerts.landing && user?.currentTravel.status === 'flying_to' && user.currentTravel.timeLeftMinutes <= 2) {
+      const id = `land:${user.currentTravel.countryCode}:${Math.floor(Date.now() / 600_000)}`;
+      if (!firedAlerts.has(id)) {
+        firedAlerts.add(id);
+        triggerOptInAlert(
+          `Landing in ${user.currentTravel.countryName ?? 'destination'}`,
+          `${user.currentTravel.timeLeftMinutes}m left — open shop & stay inside 15s grace window.`,
+          alerts,
+        );
+      }
+    }
+    if (alerts.barsFull && user?.timing) {
+      const eFull =
+        typeof user.timing.energyCurrent === 'number' &&
+        typeof user.timing.energyMax === 'number' &&
+        user.timing.energyCurrent >= user.timing.energyMax;
+      const nFull =
+        typeof user.timing.nerveCurrent === 'number' &&
+        typeof user.timing.nerveMax === 'number' &&
+        user.timing.nerveCurrent >= user.timing.nerveMax;
+      if (eFull || nFull) {
+        const id = `bar:${eFull ? 'e' : ''}${nFull ? 'n' : ''}:${Math.floor(Date.now() / 1_800_000)}`;
+        if (!firedAlerts.has(id)) {
+          firedAlerts.add(id);
+          triggerOptInAlert('Bar full in Torn', eFull && nFull ? 'Energy and Nerve are full.' : eFull ? 'Energy is full.' : 'Nerve is full.', alerts);
+        }
+      }
+    }
+    if (alerts.restockReady && plan?.trips[0] && !plan.trips[0].isCurrentTrip) {
+      const first = plan.trips[0];
+      if (!first.waitMinutes && first.profit > 0 && first.stockDotColor === 'green') {
+        const id = `rs:${first.countryCode}:${first.primaryItemId}:${Math.floor(Date.now() / 1_800_000)}`;
+        if (!firedAlerts.has(id)) {
+          firedAlerts.add(id);
+          triggerOptInAlert('Optimal route ready', `${first.countryName}: +${Math.round(first.profit).toLocaleString()}`, alerts);
+        }
+      }
+    }
+  };
 
   const computeAndRender = () => {
     const { source } = getActiveApiKey();
@@ -79,10 +181,13 @@ function bootstrap(): void {
         currentTravel: user ? user.currentTravel : null,
         bctPrice: marketFeed.bctPrice ?? DEFAULT_BCT_PRICE,
         timing: user?.timing ?? null,
+        demandHourProfile: marketFeed.demandHourProfile ?? null,
+        demandDowHourProfile: marketFeed.demandDowHourProfile ?? null,
         ...(betaMode && marketFeed.foreignCatalog
           ? {
               foreignCatalog: marketFeed.foreignCatalog,
               carriedBagItems: user?.bagItems,
+              marketListingsByItem,
             }
           : {}),
       });
@@ -100,17 +205,19 @@ function bootstrap(): void {
       keySource: source,
       betaMode,
       badgesEnabled,
+      liquidityFilter,
+      alerts,
       marketAgeMin,
-      statusMessage,
+      etagHit,
       errorMessage,
       loading,
     });
     syncPageBadges(plan, betaMode, badgesEnabled);
+    checkAlerts();
   };
 
   const applyProfile = (status: UserTravelStatus) => {
     user = status;
-    // Never overwrite settled users' saved capacity / travel method settings.
     if (profileAutoApplied || hasSavedSettings) return;
     profileAutoApplied = true;
     const detectedCap = status.bagCapacityBase ?? status.capacityHint;
@@ -141,15 +248,58 @@ function bootstrap(): void {
   const refreshMarket = async (force = false) => {
     if (!force && marketFeed && Date.now() - lastMarketFetchMs < MARKET_CACHE_MS) return;
     try {
-      const data = await httpGetJson<MarketFeedPayload>(MARKET_FEED_URL);
-      if (Array.isArray(data.items) && data.items.length > 0) {
-        marketFeed = data;
+      const res = await httpGetJsonWithEtag<MarketFeedPayload>(MARKET_FEED_URL, marketEtag);
+      if (res.status === 304 && marketFeed) {
+        etagHit = true;
         lastMarketFetchMs = Date.now();
         errorMessage = null;
+        return;
+      }
+      if (res.status === 200 && Array.isArray(res.data.items) && res.data.items.length > 0) {
+        etagHit = false;
+        marketFeed = res.data;
+        marketEtag = res.etag;
+        lastMarketFetchMs = Date.now();
+        errorMessage = null;
+        storageSet('marketCache', JSON.stringify(res.data));
+        if (res.etag) storageSet('marketEtag', res.etag);
       }
     } catch (err) {
       errorMessage = err instanceof Error ? `Market feed error: ${err.message}` : 'Could not reach market feed.';
     }
+  };
+
+  const refreshUniqueMarketListings = async () => {
+    const { key } = getActiveApiKey();
+    if (!betaMode || !key || !marketFeed?.foreignCatalog || document.visibilityState !== 'visible') return;
+    if (user && user.currentTravel.status !== 'in_torn') return;
+    if (Date.now() < rateLimitUntilMs) return;
+    if (Date.now() - lastListingPollMs < LISTING_POLL_COOLDOWN_MS) return;
+
+    const uniqueIds = [
+      ...new Set(
+        marketFeed.foreignCatalog
+          .filter((fc) => isUniqueOutboundEquip(fc) && !fc.is_black_market)
+          .map((fc) => fc.item_id),
+      ),
+    ].slice(0, MAX_LISTINGS_PER_POLL);
+    if (uniqueIds.length === 0) return;
+
+    lastListingPollMs = Date.now();
+    const next: Record<number, MarketListing[]> = { ...marketListingsByItem };
+    for (const id of uniqueIds) {
+      if (document.visibilityState !== 'visible') break;
+      try {
+        next[id] = await fetchItemMarketListings(key, id);
+      } catch (err) {
+        if (err instanceof TornApiError && err.rateLimited) {
+          rateLimitUntilMs = Date.now() + 120_000;
+          break;
+        }
+      }
+      await new Promise((r) => window.setTimeout(r, 150));
+    }
+    marketListingsByItem = next;
   };
 
   const refreshProfile = async (force = false) => {
@@ -186,13 +336,14 @@ function bootstrap(): void {
     loading = true;
     computeAndRender();
     await Promise.all([refreshMarket(force), refreshProfile(force)]);
+    await refreshUniqueMarketListings();
     loading = false;
     computeAndRender();
   };
 
   const hud = new TornTravelHud({
     onUpdateSettings: (patch) => {
-      settings = { ...settings, ...patch };
+      settings = { ...settings, ...patch, minStockProbability: 0.75 };
       saveSettings(settings);
       computeAndRender();
     },
@@ -200,10 +351,21 @@ function bootstrap(): void {
       betaMode = !betaMode;
       storageSet('beta', betaMode ? '1' : '0');
       computeAndRender();
+      if (betaMode) void refreshUniqueMarketListings().then(computeAndRender);
     },
     onToggleBadges: () => {
       badgesEnabled = !badgesEnabled;
       storageSet('badges', badgesEnabled ? '1' : '0');
+      computeAndRender();
+    },
+    onSetLiquidityFilter: (f) => {
+      liquidityFilter = f;
+      storageSet('liqFilter', f);
+      computeAndRender();
+    },
+    onUpdateAlerts: (patch) => {
+      alerts = { ...alerts, ...patch };
+      storageSet('alerts', JSON.stringify(alerts));
       computeAndRender();
     },
     onSaveApiKey: (rawKey) => {
@@ -217,6 +379,7 @@ function bootstrap(): void {
     onRemoveApiKey: () => {
       storageRemove('apiKey');
       user = null;
+      marketListingsByItem = {};
       pollPaused = false;
       errorMessage = null;
       computeAndRender();
@@ -227,6 +390,7 @@ function bootstrap(): void {
         settings = {
           ...settings,
           ...patch,
+          minStockProbability: 0.75,
           returnBefore: patch.returnBefore
             ? { ...settings.returnBefore, ...patch.returnBefore }
             : settings.returnBefore,
@@ -246,26 +410,20 @@ function bootstrap(): void {
     },
   });
 
-  // Initial load + active-tab-only polling (≤1×/min).
   void refreshAll(true);
   window.setInterval(() => {
     if (document.visibilityState !== 'visible') return;
     void refreshAll(false);
   }, POLL_MS);
 
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && Date.now() - lastMarketFetchMs >= 30_000) {
-      void refreshAll(false);
-    }
-  });
-
-  // Debounced observer to keep page badges aligned after Torn SPA updates (never self-triggers).
+  // Targeted MutationObserver batched via requestAnimationFrame & disconnected when tab is hidden.
   const scheduleBadgeSync = () => {
-    if (badgeTimer !== null) window.clearTimeout(badgeTimer);
-    badgeTimer = window.setTimeout(() => {
-      badgeTimer = null;
+    if (badgeRafPending || document.visibilityState !== 'visible') return;
+    badgeRafPending = true;
+    window.requestAnimationFrame(() => {
+      badgeRafPending = false;
       syncPageBadges(plan, betaMode, badgesEnabled);
-    }, 350);
+    });
   };
 
   const observer = new MutationObserver((mutations) => {
@@ -276,8 +434,22 @@ function bootstrap(): void {
     });
     if (external) scheduleBadgeSync();
   });
-  observer.observe(document.body, { childList: true, subtree: true });
 
+  const attachObserver = () => {
+    if (document.visibilityState === 'visible') {
+      observer.observe(document.body, { childList: true, subtree: true });
+    } else {
+      observer.disconnect();
+    }
+  };
+  attachObserver();
+
+  document.addEventListener('visibilitychange', () => {
+    attachObserver();
+    if (document.visibilityState === 'visible' && Date.now() - lastMarketFetchMs >= 30_000) {
+      void refreshAll(false);
+    }
+  });
   window.addEventListener('hashchange', scheduleBadgeSync);
   window.addEventListener('popstate', scheduleBadgeSync);
 }

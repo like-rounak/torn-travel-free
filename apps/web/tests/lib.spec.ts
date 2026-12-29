@@ -88,12 +88,14 @@ describe('settings codec', () => {
       cashOnHand: 999_999,
       allowPausesForRestock: false,
     });
-    expect(code.startsWith('tt2:')).toBe(true);
+    expect(code.startsWith('tt3:')).toBe(true);
     const decoded = decodeSettingsCode(code);
     expect(decoded.capacity).toBe(29);
     expect(decoded.allowPausesForRestock).toBe(false);
     expect('cashOnHand' in decoded).toBe(false);
     expect('travelMethod' in decoded).toBe(false);
+    const legacyDecoded = decodeSettingsCode(encodeSettingsCode({ ...DEFAULT_PLANNER_SETTINGS, capacity: 21 }, 'tt2'));
+    expect(legacyDecoded.capacity).toBe(21);
 
     const stripped = decodeSettingsCode(JSON.stringify({ capacity: 18, cashOnHand: 123, evil: 'x' }));
     expect(stripped).toEqual({ capacity: 18 });
@@ -198,15 +200,19 @@ describe('market-feed & /api/market route', () => {
     expect(b.fetchedAtIso).toBe(a.fetchedAtIso);
     expect(fetchSpy.mock.calls.length).toBe(3); // deduped across concurrent requests!
 
-    const res = await getMarketRoute();
+    const res = await getMarketRoute(new Request('https://example.com/api/market'));
     expect(res.status).toBe(200);
-    expect(res.headers.get('Cache-Control')).toContain('s-maxage=20');
+    expect(res.headers.get('Cache-Control')).toContain('s-maxage=30');
+    const etag = res.headers.get('ETag');
+    expect(etag).toBeTruthy();
+    const res304 = await getMarketRoute(new Request('https://example.com/api/market', { headers: { 'If-None-Match': etag! } }));
+    expect(res304.status).toBe(304);
   });
 
   it('returns 500 from /api/market when market feed throws and covers telemetry helper state', async () => {
     const marketMod = await import('@/lib/market-feed');
     vi.spyOn(marketMod, 'loadMarketFeed').mockRejectedValueOnce(new Error('DB offline'));
-    const errRes = await getMarketRoute();
+    const errRes = await getMarketRoute(new Request('https://example.com/api/market'));
     expect(errRes.status).toBe(500);
     expect(errRes.headers.get('Cache-Control')).toBe('no-store');
     expect(await errRes.json()).toEqual({ error: 'Market feed temporarily unavailable.' });

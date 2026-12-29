@@ -5,7 +5,7 @@ const BADGE_ATTR = 'data-ttf-badge';
 const HIGHLIGHT_ATTR = 'data-ttf-highlight';
 
 /**
- * Sets an input value in a React-safe manner without submitting forms or clicking buttons.
+ * Sets an input value in a React-safe manner without submitting forms or triggering game clicks.
  * Compliant with Torn scripting rules (pre-fill only; player manually taps Buy/Submit).
  */
 function setReactInputValue(input: HTMLInputElement, value: number): void {
@@ -82,7 +82,7 @@ function makeFillButton(qty: number, findInput: () => HTMLInputElement | null): 
     if (!input) return;
     setReactInputValue(input, qty);
     btn.textContent = `Filled ${qty}`;
-    setTimeout(() => {
+    window.setTimeout(() => {
       if (btn.isConnected) btn.textContent = `Fill ${qty}`;
     }, 1200);
   });
@@ -101,7 +101,16 @@ function extractItemIdFromImg(root: Element): number | null {
   return m ? Number(m[1]) : null;
 }
 
-function applyTravelAgencyBadges(trip: PlannedTrip | undefined): void {
+function parseRowPrice(row: Element): number | null {
+  const priceEl = row.querySelector('[class*="price"], [class*="cost"]');
+  const text = (priceEl?.textContent ?? row.textContent ?? '').replace(/,/g, '');
+  const m = /\$\s*(\d{2,11})/.exec(text);
+  if (!m) return null;
+  const n = Number(m[1]);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+function applyTravelAgencyBadges(trip: PlannedTrip | undefined, betaMode: boolean): void {
   if (!trip || !trip.countryName || trip.isCurrentTrip) return;
   const targetName = trip.countryName.toLowerCase();
   const shortAlias =
@@ -113,7 +122,6 @@ function applyTravelAgencyBadges(trip: PlannedTrip | undefined): void {
           ? 'cayman'
           : targetName;
 
-  // Match country buttons / headings defensively without relying on hashed Travel 2.0 class names.
   const candidates = document.querySelectorAll('h1, h2, h3, h4, button, [role="button"], span, div');
   let marked = 0;
   for (const el of candidates) {
@@ -131,13 +139,18 @@ function applyTravelAgencyBadges(trip: PlannedTrip | undefined): void {
         card.setAttribute(HIGHLIGHT_ATTR, 'country');
       }
       const waitTxt = trip.waitMinutes && trip.waitMinutes > 0 ? ` · Wait ${formatDuration(trip.waitMinutes)}` : '';
-      const badge = makeBadge(
-        'country',
-        `★ +${formatMoney(trip.profitPerHour)}/hr${waitTxt}`,
-        'rgba(20,83,45,0.92)',
-        '#86efac',
+      const bagRev =
+        betaMode && trip.outboundRevenue && trip.outboundRevenue > 0
+          ? ` · Bag ${formatMoney(trip.outboundRevenue)}`
+          : '';
+      el.appendChild(
+        makeBadge(
+          'country',
+          `★ +${formatMoney(trip.profitPerHour)}/hr${bagRev}${waitTxt}`,
+          'rgba(20,83,45,0.92)',
+          '#86efac',
+        ),
       );
-      el.appendChild(badge);
       marked += 1;
     }
   }
@@ -148,6 +161,19 @@ function applyAbroadShopBadges(trip: PlannedTrip | undefined): void {
   const buyMap = new Map(trip.items.map((i) => [i.itemId, i]));
   const sellMap = new Map((trip.currentCarryItems ?? []).filter((c) => c.sellableHere).map((c) => [c.itemId, c]));
   if (buyMap.size === 0 && sellMap.size === 0) return;
+
+  // Add subtle 15s mug-guard reminder above the main shop header when abroad with sell/buy actions.
+  const heading = document.querySelector('h4, h3, [class*="title"]');
+  if (heading && !isInsideTornTools(heading) && !heading.querySelector(`[${BADGE_ATTR}="mug-guard"]`)) {
+    heading.appendChild(
+      makeBadge(
+        'mug-guard',
+        sellMap.size > 0 ? 'Sell first · 15s mug grace' : 'Buy fast · 15s mug grace',
+        'rgba(120,53,15,0.92)',
+        '#fcd34d',
+      ),
+    );
+  }
 
   const rows = document.querySelectorAll('li, tr, [class*="row"], [class*="item"]');
   const seen = new Set<string>();
@@ -163,18 +189,29 @@ function applyAbroadShopBadges(trip: PlannedTrip | undefined): void {
     if (seen.has(key) || row.querySelector(`[${BADGE_ATTR}]`)) continue;
     seen.add(key);
 
-    (row as HTMLElement).style.outline = buyItem
-      ? '1px solid rgba(74,222,128,0.5)'
-      : '1px solid rgba(251,191,36,0.55)';
+    // Sell-first visual priority (amber outline) when carrying sellable outbound items.
+    (row as HTMLElement).style.outline = sellItem
+      ? '1px solid rgba(251,191,36,0.65)'
+      : '1px solid rgba(74,222,128,0.5)';
     (row as HTMLElement).style.outlineOffset = '-1px';
-    row.setAttribute(HIGHLIGHT_ATTR, buyItem ? 'buy' : 'sell');
+    row.setAttribute(HIGHLIGHT_ATTR, sellItem ? 'sell' : 'buy');
 
     const anchor = row.querySelector('[class*="name"], [class*="title"], strong, b') ?? row;
+    if (sellItem) {
+      anchor.appendChild(
+        makeBadge(
+          'sell',
+          `1. Sell ${sellItem.qty} · ${formatMoney(sellItem.revenue)}`,
+          'rgba(120,53,15,0.92)',
+          '#fcd34d',
+        ),
+      );
+    }
     if (buyItem) {
       anchor.appendChild(
         makeBadge(
           'buy',
-          `Buy ${buyItem.qty} · +${formatMoney(buyItem.profit)}`,
+          `${sellItem ? '2. ' : ''}Buy ${buyItem.qty} · +${formatMoney(buyItem.profit)}`,
           'rgba(20,83,45,0.92)',
           '#86efac',
         ),
@@ -187,42 +224,54 @@ function applyAbroadShopBadges(trip: PlannedTrip | undefined): void {
           ),
         );
       }
-    } else if (sellItem) {
-      anchor.appendChild(
-        makeBadge(
-          'sell',
-          `Sell ${sellItem.qty} · ${formatMoney(sellItem.revenue)}`,
-          'rgba(120,53,15,0.92)',
-          '#fcd34d',
-        ),
-      );
     }
   }
 }
 
-function applyOutboundShopBadges(outbound: OutboundBagItem[]): void {
+function applyOutboundShopBadges(outbound: OutboundBagItem[], isItemMarket: boolean): void {
   if (outbound.length === 0) return;
   const byId = new Map(outbound.map((o) => [o.itemId, o]));
 
   const rows = document.querySelectorAll('li, tr, [class*="row"], [class*="item"]');
-  const seen = new Set<number>();
+  const seen = new Set<string>();
   for (const row of rows) {
     if (isInsideTornTools(row)) continue;
     if (row.querySelectorAll('img[src*="/images/items/"]').length !== 1) continue;
     const itemId = extractItemIdFromImg(row);
-    if (!itemId || seen.has(itemId)) continue;
+    if (!itemId) continue;
     const item = byId.get(itemId);
     if (!item) continue;
-    seen.add(itemId);
+
+    // On Item Market, highlight EVERY cheap unique weapon/armor listing priced <= sellPrice - 1
+    if (isItemMarket && item.isUniqueEquip) {
+      const rowPrice = parseRowPrice(row);
+      if (rowPrice === null || rowPrice >= item.sellPrice) continue;
+      if (row.querySelector(`[${BADGE_ATTR}="uniq-deal"]`)) continue;
+      const diff = item.sellPrice - rowPrice;
+      (row as HTMLElement).style.outline = '1px solid rgba(74,222,128,0.55)';
+      (row as HTMLElement).style.outlineOffset = '-1px';
+      row.setAttribute(HIGHLIGHT_ATTR, 'uniq-deal');
+      const anchor = row.querySelector('[class*="price"], [class*="name"], strong, b') ?? row;
+      anchor.appendChild(
+        makeBadge('uniq-deal', `+${formatMoney(diff)} profit`, 'rgba(20,83,45,0.92)', '#86efac'),
+      );
+      continue;
+    }
+
+    const dedupeKey = `${itemId}:${isItemMarket ? 'mkt' : 'city'}`;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
 
     (row as HTMLElement).style.outline = '1px solid rgba(251,191,36,0.5)';
     (row as HTMLElement).style.outlineOffset = '-1px';
     row.setAttribute(HIGHLIGHT_ATTR, 'outbound');
     const anchor = row.querySelector('[class*="name"], [class*="title"], strong, b') ?? row;
+    const cityHint = !isItemMarket && item.buySource === 'city_buy' ? ' · 100/d' : '';
+    const uniqHint = item.isUniqueEquip ? ' · 1× uniq' : '';
     anchor.appendChild(
       makeBadge(
         'outbound',
-        `Out: ${item.qty}× ≤ ${formatMoney(item.buyPrice)}`,
+        `Out ${item.qty}× ≤ ${formatMoney(item.buyPrice)} (+${formatMoney(item.profit)})${cityHint}${uniqHint}`,
         'rgba(120,53,15,0.92)',
         '#fcd34d',
       ),
@@ -257,12 +306,12 @@ export function syncPageBadges(
     if (firstTrip.currentPhase === 'in_abroad') {
       applyAbroadShopBadges(firstTrip);
     } else if (!firstTrip.isCurrentTrip) {
-      applyTravelAgencyBadges(firstTrip);
+      applyTravelAgencyBadges(firstTrip, betaMode);
     }
   } else if (betaMode && (url.includes('shops.php') || url.includes('sid=ItemMarket'))) {
     const nextOutbound = plan.trips.find((t) => !t.isCurrentTrip && (t.outboundItems?.length ?? 0) > 0);
     if (nextOutbound?.outboundItems) {
-      applyOutboundShopBadges(nextOutbound.outboundItems);
+      applyOutboundShopBadges(nextOutbound.outboundItems, url.includes('sid=ItemMarket'));
     }
   }
 }

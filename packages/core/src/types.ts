@@ -132,6 +132,25 @@ export interface TravelMarketItem {
   interval_mae_min?: number | null;
   prombot_mae_min?: number | null;
   prombot_blend_weight?: number;
+  weibull_shape_k?: number | null;
+  weibull_scale_lam?: number | null;
+  conformal_q_low_min?: number | null;
+  conformal_q_high_min?: number | null;
+  conformal_coverage_pct?: number | null;
+  ewma_drain_ratio?: number | null;
+}
+
+/** Empirical 7x24 UTC Day-of-Week x Hour demand multipliers (`[0..6][0..23]`). */
+export type DemandDowHourProfile = number[][];
+
+export type StockLiquidity = 'instant' | 'fast' | 'moderate' | 'illiquid';
+export type StockDotColor = 'green' | 'amber' | 'red';
+export type MugRiskLevel = 'safe' | 'low' | 'elevated' | 'high';
+
+export interface TornEventNotice {
+  name: string;
+  drainImpact: 'moderate' | 'high';
+  note: string;
 }
 
 export interface DemandHourProfileMap {
@@ -375,6 +394,13 @@ export interface PlannedTrip {
   dataAgeMinutes?: number | null;
   forecastSeries?: StockForecastPoint[];
   alternativeItem?: AlternativeBagItem | null;
+  stockDotColor?: StockDotColor;
+  primaryLiquidity?: StockLiquidity;
+  mugRiskLevel?: MugRiskLevel;
+  mugRiskNote?: string | null;
+  conformalLowMin?: number | null;
+  conformalHighMin?: number | null;
+  hazardProb?: number | null;
 }
 
 export interface TravelPlanResult {
@@ -386,6 +412,8 @@ export interface TravelPlanResult {
   deadlines: DeadlineMarker[];
   /** All upcoming player cooldown/bar/war/OC icons within the window (info-only unless enforced). */
   indicators?: TimelineIndicator[];
+  /** Active Torn event notice (e.g. Museum Day, Halloweek) when baselines skew. */
+  eventNotice?: TornEventNotice | null;
   bctPrice: number;
   trips: PlannedTrip[];
   summary: {
@@ -457,6 +485,8 @@ export interface PlannerOptions {
   timing?: PlayerTimingState | null;
   /** Optional empirical 24-hour UTC diurnal demand multipliers from demand_hour_profile. */
   demandHourProfile?: DemandHourProfileMap | null;
+  /** Optional V3 7x24 UTC Day-of-Week x Hour seasonality multipliers from demand_dow_hour_profile. */
+  demandDowHourProfile?: DemandDowHourProfile | null;
   /** Optional Travel 2.0 foreign shop catalog enabling outbound two-way trading (BETA). */
   foreignCatalog?: ForeignSellCatalogItem[];
   outboundBuySource?: OutboundBuySource;

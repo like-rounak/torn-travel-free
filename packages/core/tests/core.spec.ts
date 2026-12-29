@@ -1125,3 +1125,175 @@ describe('outbound blacklist & fly-with-cash slider caps ($0 to ∞)', () => {
     expect(noneProfitable.items).toHaveLength(0);
   });
 });
+
+describe('V3 prediction engine, advisories, and shared settings codec', () => {
+  it('computes Weibull survival & monotone rising conditional hazard for overdue OOS items', async () => {
+    const {
+      weibullSurvival,
+      weibullConditionalProb,
+      resolveWeibullParams,
+      getDowHourMultiplier,
+      getClampedEwmaRatio,
+      computeLiquidityTier,
+      computeHonestStockDot,
+      computeMugRiskAdvisory,
+      getActiveTornEventNotice,
+      encodeSettingsCode,
+      decodeSettingsCode,
+      parseCashInput,
+      formatCashInputValue,
+    } = await import('@torn-travel/core');
+
+    expect(weibullSurvival(0, 2.5, 20)).toBe(1);
+    expect(weibullSurvival(20, 2.5, 20)).toBeCloseTo(Math.exp(-1), 5);
+    expect(weibullSurvival(10, -1, 20)).toBe(0);
+
+    // Wear-out regime (k > 1): conditional arrival probability rises as OOS drags on
+    const pEarly = weibullConditionalProb(5, 10, 2.6, 17);
+    const pLate = weibullConditionalProb(25, 10, 2.6, 17);
+    expect(pLate).toBeGreaterThan(pEarly);
+    expect(weibullConditionalProb(20, 0, 2.6, 17)).toBe(0);
+    expect(weibullConditionalProb(500, 10, 2.6, 17)).toBe(1);
+
+    // Empirical-Bayes shrinkage
+    const uncal = resolveWeibullParams(makeItem({ oos_samples: 1, weibull_shape_k: 6, weibull_scale_lam: 50 }));
+    expect(uncal.calibrated).toBe(false);
+    const cal = resolveWeibullParams(makeItem({ oos_samples: 10, weibull_shape_k: 3.0, weibull_scale_lam: 18 }));
+    expect(cal.calibrated).toBe(true);
+    expect(cal.k).toBeCloseTo(3.0, 2);
+
+    // 168h seasonality & EWMA clamping
+    const dowProfile = Array.from({ length: 7 }, (_, d) =>
+      Array.from({ length: 24 }, (_, h) => (d === 2 && h === 10 ? 1.4 : 1.0)),
+    );
+    expect(getDowHourMultiplier(2, 10, dowProfile)).toBe(1.4);
+    expect(getDowHourMultiplier(0, 0, null)).toBe(1);
+    expect(getClampedEwmaRatio(makeItem({ ewma_drain_ratio: 5 }))).toBe(2.2);
+    expect(getClampedEwmaRatio(makeItem({ ewma_drain_ratio: 0.1 }))).toBe(0.6);
+    expect(getClampedEwmaRatio(makeItem({ ewma_drain_ratio: null }))).toBe(1);
+
+    // Liquidity tiers
+    expect(computeLiquidityTier(makeItem({ item_id: 206 }))).toBe('instant');
+    expect(computeLiquidityTier(makeItem({ city_shop_price: 5000 }))).toBe('instant');
+    expect(computeLiquidityTier(makeItem({ category: 'plushie', total_bazaars: 2 }))).toBe('fast');
+    expect(computeLiquidityTier(makeItem({ category: 'other', total_bazaars: 6 }))).toBe('moderate');
+    expect(computeLiquidityTier(makeItem({ category: 'contraband', total_bazaars: 1 }))).toBe('illiquid');
+
+    // Honest stock dot colors
+    expect(computeHonestStockDot(0.95, 200, 300, false)).toBe('green');
+    expect(computeHonestStockDot(0.78, 120, 200, false)).toBe('amber');
+    expect(computeHonestStockDot(0.9, 0, 200, false)).toBe('amber');
+    expect(computeHonestStockDot(0.65, 0, 100, false)).toBe('red');
+    expect(computeHonestStockDot(null, null, 0, true)).toBe('red');
+    expect(computeHonestStockDot(null, null, 30, true)).toBe('amber');
+    expect(computeHonestStockDot(null, null, 120, true)).toBe('green');
+
+    // Mug-risk advisory
+    expect(computeMugRiskAdvisory(0, 'sou').level).toBe('safe');
+    expect(computeMugRiskAdvisory(100_000, 'sou').level).toBe('low');
+    expect(computeMugRiskAdvisory(1_500_000, 'swi').level).toBe('elevated');
+    expect(computeMugRiskAdvisory(8_000_000, 'sou').level).toBe('high');
+
+    // Torn Event Calendar
+    expect(getActiveTornEventNotice(Date.parse('2026-05-18T12:00:00Z'))?.name).toBe('Museum Day');
+    expect(getActiveTornEventNotice(Date.parse('2026-02-14T12:00:00Z'))?.name).toBe("Valentine's Day");
+    expect(getActiveTornEventNotice(Date.parse('2026-10-28T12:00:00Z'))?.name).toBe('Halloweek');
+    expect(getActiveTornEventNotice(Date.parse('2026-12-25T12:00:00Z'))?.name).toBe('Christmas Town');
+    expect(getActiveTornEventNotice(Date.parse('2026-07-04T12:00:00Z'))).toBeNull();
+
+    // Shared tt3:/tt2: codec & cash parser
+    const encoded = encodeSettingsCode({
+      ...DEFAULT_PLANNER_SETTINGS,
+      capacity: 29,
+      cashOnHand: 99_999,
+      maxCashPerTrip: 2_500_000,
+    });
+    expect(encoded.startsWith('tt3:')).toBe(true);
+    const decoded = decodeSettingsCode(encoded);
+    expect(decoded.capacity).toBe(29);
+    expect(decoded.maxCashPerTrip).toBe(2_500_000);
+    expect('cashOnHand' in decoded).toBe(false);
+    const legacy = encodeSettingsCode({ ...DEFAULT_PLANNER_SETTINGS, capacity: 19 }, 'tt2');
+    expect(legacy.startsWith('tt2:')).toBe(true);
+    expect(decodeSettingsCode(legacy).capacity).toBe(19);
+    expect(decodeSettingsCode('{"minStockProbability":0.2,"capacity":15}').minStockProbability).toBeUndefined();
+    expect(parseCashInput('1.5m')).toEqual({ ok: true, value: 1_500_000 });
+    expect(formatCashInputValue(1_500_000)).toBe('1.5m');
+  });
+
+  it('wires overdue Weibull conditional restock, conformal bands, 168h seasonality, and V3 trip metadata into generateTravelPlan', () => {
+    const overdueItem = makeItem({
+      item_id: 273,
+      stock: 0,
+      avg_drain_per_min: 10,
+      avg_restock_qty: 1200,
+      peak_p90_qty: 1200,
+      last_sellout_at: new Date(NOW - 30 * 60_000).toISOString(),
+      oos_cooldown_p20_min: 14,
+      oos_cooldown_p50_min: 18,
+      oos_cooldown_p80_min: 24,
+      oos_samples: 12,
+      weibull_shape_k: 2.8,
+      weibull_scale_lam: 20,
+      conformal_q_low_min: -4,
+      conformal_q_high_min: 6,
+      ewma_drain_ratio: 1.25,
+    });
+    const dist = predictStockDistributionAtTime(
+      overdueItem,
+      NOW + 50 * 60_000,
+      50,
+      NOW,
+      29,
+      null,
+      Array.from({ length: 7 }, () => Array.from({ length: 24 }, () => 1.0)),
+    );
+    expect(dist.conformalLowMin).toBe(14);
+    expect(dist.conformalHighMin).toBe(24);
+    expect(dist.hazardProb).not.toBeNull();
+    expect(dist.hazardProb!).toBeGreaterThan(0.5);
+    expect(dist.nextRestockMs).toBeGreaterThan(NOW);
+    expect(dist.nextRestockMs).toBeLessThan(NOW + 12 * 60_000);
+
+    const healthy = makeItem({
+      country_code: 'sou',
+      country_name: 'South Africa',
+      country_short_name: 'South Africa',
+      country_tier: 3,
+      item_id: 206,
+      item_name: 'Xanax',
+      category: 'drug',
+      cost: 745_000,
+      market_price: 840_000,
+      stock: 6000,
+      avg_drain_per_min: 10,
+      peak_p90_qty: 6000,
+      oos_cooldown_p50_min: 120,
+      oos_samples: 10,
+      conformal_q_low_min: -8,
+      conformal_q_high_min: 12,
+    });
+    const plan = generateTravelPlan(
+      [healthy],
+      {
+        ...DEFAULT_PLANNER_SETTINGS,
+        capacity: 29,
+        maxCashPerTrip: null,
+        autoShiftHours: 12,
+        respectAbroadStock: true,
+        minStockOnLanding: 0,
+        travelMethod: 'business',
+      },
+      Date.parse('2026-12-24T12:00:00Z'),
+      { demandDowHourProfile: Array.from({ length: 7 }, () => Array.from({ length: 24 }, () => 1.0)) },
+    );
+    expect(plan.eventNotice?.name).toBe('Christmas Town');
+    expect(plan.trips.length).toBeGreaterThan(0);
+    expect(plan.trips[0].primaryLiquidity).toBe('instant');
+    expect(plan.trips[0].stockDotColor).toBeDefined();
+    expect(plan.trips[0].mugRiskLevel).toBe('high');
+    expect(plan.trips[0].mugRiskNote).toContain('15s');
+    expect(plan.trips[0].conformalLowMin).toBe(112);
+    expect(plan.trips[0].conformalHighMin).toBe(132);
+  });
+});
