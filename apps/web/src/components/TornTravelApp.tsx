@@ -172,24 +172,35 @@ export function TornTravelApp({
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
       if (raw) {
-        hasSavedSettingsRef.current = true;
-        const parsed = JSON.parse(raw) as Partial<PlannerSettings>;
-        setSettings((prev) => ({
-          ...prev,
-          ...parsed,
-          cashOnHand: null,
-          returnBefore: { ...prev.returnBefore, ...(parsed.returnBefore ?? {}) },
-          enabledCategories: { ...prev.enabledCategories, ...(parsed.enabledCategories ?? {}) },
-        }));
+        const parsed: unknown = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          hasSavedSettingsRef.current = true;
+          const saved = parsed as Partial<PlannerSettings>;
+          setSettings((prev) => ({
+            ...prev,
+            ...saved,
+            cashOnHand: null,
+            returnBefore: { ...prev.returnBefore, ...(saved.returnBefore ?? {}) },
+            enabledCategories: { ...prev.enabledCategories, ...(saved.enabledCategories ?? {}) },
+          }));
+        }
       }
+    } catch {
+      // ignore corrupted settings so beta flag and API key still hydrate
+    }
+    try {
       if (localStorage.getItem(BETA_STORAGE_KEY) === '1') setBetaEnabled(true);
+    } catch {
+      // ignore
+    }
+    try {
       const savedKey = localStorage.getItem(TORN_KEY_STORAGE_KEY);
       if (savedKey) {
         setApiKey(savedKey);
         void refreshTornProfile(savedKey);
       }
     } catch {
-      // ignore corrupted storage
+      // ignore
     }
   }, [refreshTornProfile]);
 

@@ -1354,6 +1354,9 @@ export function generateTravelPlan(
         if (!allowPauses) return [];
         const maxWait = Math.min(maxPauseMin, timeLeft - oneWay);
         if (maxWait < 1) return [];
+        // Guard against Torn's -3% fast-flight variance so we never land before the restock tick.
+        const earlyBufMin = Math.ceil(oneWay * FLIGHT_TIME_VARIANCE);
+        const earliestOneWay = Math.max(1, oneWay - earlyBufMin);
         const waits = new Set<number>();
         for (const e of group) {
           if (e.unitProfit <= 0) continue;
@@ -1361,14 +1364,14 @@ export function generateTravelPlan(
           if (!Number.isFinite(nextRestockMs)) continue;
           const intervalMs = intervalMin ? intervalMin * 60_000 : 0;
           let rMs = nextRestockMs;
-          // Jump to first restock that lands >= currentMs + oneWay + 1m
-          const minLandMs = currentMs + (oneWay + 1) * 60_000;
+          // Jump to first restock that lands >= currentMs + earliestOneWay + 1m
+          const minLandMs = currentMs + (earliestOneWay + 1) * 60_000;
           if (rMs < minLandMs && intervalMs > 0) {
             const jumps = Math.ceil((minLandMs - rMs) / intervalMs);
             rMs += jumps * intervalMs;
           }
           for (let k = 0; k < 2; k++) {
-            const w = Math.ceil((rMs - oneWay * 60_000 - currentMs) / 60_000);
+            const w = Math.ceil((rMs - earliestOneWay * 60_000 - currentMs) / 60_000);
             if (w >= 1 && w <= maxWait) waits.add(w);
             if (intervalMs <= 0) break;
             rMs += intervalMs;

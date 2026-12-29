@@ -1,0 +1,534 @@
+import '@testing-library/jest-dom/vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  DEFAULT_PLANNER_SETTINGS,
+  generateTravelPlan,
+  type TravelMarketItem,
+} from '@torn-travel/core';
+import { CapacityModal } from '@/components/CapacityModal';
+import { FiltersPanel } from '@/components/FiltersPanel';
+import { PrivacyBanner } from '@/components/PrivacyBanner';
+import { SettingsPanel } from '@/components/SettingsPanel';
+import { SiteFooter } from '@/components/SiteFooter';
+import { TornTravelApp } from '@/components/TornTravelApp';
+import { TravelPlanView } from '@/components/TravelPlanView';
+
+const NOW = Date.parse('2026-12-29T10:00:00.000Z');
+
+const SAMPLE_ITEMS: TravelMarketItem[] = [
+  {
+    country_code: 'swi',
+    country_name: 'Switzerland',
+    country_short_name: 'Switzerland',
+    country_tier: 2,
+    flag_emoji: '',
+    standard_min: 166,
+    airstrip_min: 116,
+    private_min: 83,
+    business_min: 50,
+    flight_fee: 0,
+    country_sort_order: 6,
+    item_id: 273,
+    item_name: 'Chamois Plushie',
+    category: 'plushie',
+    is_contraband: false,
+    stock: 500,
+    cost: 400,
+    source: 'merged',
+    source_updated_at: new Date(NOW).toISOString(),
+    next_restock_at: null,
+    last_changed_at: new Date(NOW).toISOString(),
+    stock_updated_at: new Date(NOW).toISOString(),
+    market_price: 20_400,
+    bazaar_average: 21_000,
+    lowest_price: null,
+    trader_price: null,
+    flightclub_price: null,
+    city_shop_price: null,
+    total_bazaars: 5,
+    price_updated_at: new Date(NOW).toISOString(),
+    avg_drain_per_min: 1,
+    avg_restock_qty: 200,
+    avg_restock_interval_min: 180,
+    last_restock_at: null,
+    last_sellout_at: null,
+    predicted_next_restock_at: null,
+    predicted_sellout_at: null,
+    restock_samples: 10,
+    drain_samples: 10,
+    confidence: 0.9,
+  },
+  {
+    country_code: 'swi',
+    country_name: 'Switzerland',
+    country_short_name: 'Switzerland',
+    country_tier: 2,
+    flag_emoji: '',
+    standard_min: 166,
+    airstrip_min: 116,
+    private_min: 83,
+    business_min: 50,
+    flight_fee: 0,
+    country_sort_order: 6,
+    item_id: 274,
+    item_name: 'Panda Plushie',
+    category: 'plushie',
+    is_contraband: false,
+    stock: 0,
+    cost: 400,
+    source: 'merged',
+    source_updated_at: new Date(NOW).toISOString(),
+    next_restock_at: null,
+    last_changed_at: new Date(NOW).toISOString(),
+    stock_updated_at: new Date(NOW).toISOString(),
+    market_price: 100_400,
+    bazaar_average: null,
+    lowest_price: null,
+    trader_price: null,
+    flightclub_price: null,
+    city_shop_price: null,
+    total_bazaars: 5,
+    price_updated_at: new Date(NOW).toISOString(),
+    avg_drain_per_min: 2,
+    avg_restock_qty: 200,
+    avg_restock_interval_min: 180,
+    last_restock_at: null,
+    last_sellout_at: null,
+    predicted_next_restock_at: new Date(NOW + 65 * 60_000).toISOString(),
+    predicted_sellout_at: null,
+    restock_samples: 10,
+    drain_samples: 10,
+    confidence: 0.9,
+  },
+];
+
+describe('SettingsPanel UX', () => {
+  beforeEach(() => {
+    localStorage.clear();
+  });
+
+  it('commits Max. cash per trip slider only on release and supports 1-tap presets', async () => {
+    const onChange = vi.fn();
+    render(
+      <SettingsPanel
+        settings={{ ...DEFAULT_PLANNER_SETTINGS, maxCashPerTrip: 1_000_000 }}
+        onChange={onChange}
+        bctPrice={250_000}
+        connected={false}
+        manualTravel={{ status: 'in_torn', countryCode: null, countryName: null, timeLeftMinutes: 0, arrivesAtIso: null }}
+        onManualTravelChange={vi.fn()}
+      />,
+    );
+
+    const slider = screen.getByLabelText('Maximum cash per trip');
+    fireEvent.change(slider, { target: { value: '100' } });
+    expect(onChange).not.toHaveBeenCalled();
+    expect(screen.getByText('release to apply')).toBeInTheDocument();
+
+    fireEvent.pointerUp(slider);
+    expect(onChange).toHaveBeenCalledWith({ maxCashPerTrip: null });
+
+    await userEvent.click(screen.getByRole('button', { name: '$25M' }));
+    expect(onChange).toHaveBeenCalledWith({ maxCashPerTrip: 25_000_000 });
+  });
+
+  it('disables Include pauses for next trip when Respect abroad stock is off', async () => {
+    const onChange = vi.fn();
+    const { rerender } = render(
+      <SettingsPanel
+        settings={{ ...DEFAULT_PLANNER_SETTINGS, respectAbroadStock: false, allowPausesForRestock: false }}
+        onChange={onChange}
+        bctPrice={250_000}
+        connected={false}
+        manualTravel={{ status: 'in_torn', countryCode: null, countryName: null, timeLeftMinutes: 0, arrivesAtIso: null }}
+        onManualTravelChange={vi.fn()}
+      />,
+    );
+
+    const pauseCb = screen.getByLabelText(/Include pauses for next trip/i);
+    expect(pauseCb).toBeDisabled();
+    expect(screen.getByText('Requires Respect abroad stock.')).toBeInTheDocument();
+
+    rerender(
+      <SettingsPanel
+        settings={{ ...DEFAULT_PLANNER_SETTINGS, respectAbroadStock: true, allowPausesForRestock: false }}
+        onChange={onChange}
+        bctPrice={250_000}
+        connected={false}
+        manualTravel={{ status: 'in_torn', countryCode: null, countryName: null, timeLeftMinutes: 0, arrivesAtIso: null }}
+        onManualTravelChange={vi.fn()}
+      />,
+    );
+
+    const enabledCb = screen.getByLabelText(/Include pauses for next trip/i);
+    expect(enabledCb).toBeEnabled();
+    await userEvent.click(enabledCb);
+    expect(onChange).toHaveBeenCalledWith({ allowPausesForRestock: true });
+  });
+
+  it('expands return-before rules, energy/nerve waste sliders, manual travel, clock toggles, and settings import/export', async () => {
+    const onChange = vi.fn();
+    const onManual = vi.fn();
+    render(
+      <SettingsPanel
+        settings={{ ...DEFAULT_PLANNER_SETTINGS, maxCashPerTrip: null }}
+        onChange={onChange}
+        bctPrice={250_000}
+        connected={false}
+        manualTravel={{ status: 'in_torn', countryCode: null, countryName: null, timeLeftMinutes: 0, arrivesAtIso: null }}
+        onManualTravelChange={onManual}
+      />,
+    );
+
+    // Segmented controls & clock toggles
+    await userEvent.click(screen.getByRole('button', { name: 'BCT' }));
+    expect(onChange).toHaveBeenCalledWith({ travelMethod: 'business' });
+    await userEvent.click(screen.getByRole('button', { name: '+5 flowers' }));
+    expect(onChange).toHaveBeenCalledWith({ companySpecial: 'flowers' });
+    await userEvent.click(screen.getByRole('button', { name: 'TCT' }));
+    expect(onChange).toHaveBeenCalledWith({ timeDisplay: 'tct' });
+    await userEvent.click(screen.getByRole('button', { name: '12h' }));
+    expect(onChange).toHaveBeenCalledWith({ clockFormat: '12h' });
+
+    // Manual travel position
+    await userEvent.click(screen.getByRole('button', { name: 'Flying' }));
+    expect(onManual).toHaveBeenCalled();
+
+    // Return-before accordion
+    await userEvent.click(screen.getByRole('button', { name: /Return to Torn before/i }));
+    await userEvent.click(screen.getByLabelText(/Drug cooldown/i));
+    expect(onChange).toHaveBeenCalled();
+
+    // Energy/Nerve waste accordion + draft/commit slider
+    await userEvent.click(screen.getByRole('button', { name: /Limit E\/N waste/i }));
+    const eSlider = screen.getByLabelText('Maximum wasted energy');
+    fireEvent.change(eSlider, { target: { value: '20' } });
+    fireEvent.pointerUp(eSlider);
+    expect(onChange).toHaveBeenCalledWith({ wasteEnergyLimit: 20 });
+
+    const nSlider = screen.getByLabelText('Maximum wasted nerve');
+    fireEvent.change(nSlider, { target: { value: '10' } });
+    fireEvent.pointerUp(nSlider);
+    expect(onChange).toHaveBeenCalledWith({ wasteNerveLimit: 10 });
+
+    // Export / Import code (invalid then valid tt2 code)
+    await userEvent.click(screen.getByRole('button', { name: /Export/i }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /Copied/i })).toBeInTheDocument());
+    await userEvent.click(screen.getByRole('button', { name: /Import/i }));
+    const importBox = screen.getByPlaceholderText(/Paste tt2:/i);
+    await userEvent.type(importBox, 'bad-code');
+    await userEvent.click(screen.getByRole('button', { name: /^Apply$/i }));
+    await waitFor(() => expect(screen.queryByText(/Settings imported/i)).not.toBeInTheDocument());
+
+    // Departure custom, bag/tax/rehab/mailing toggles
+    await userEvent.click(screen.getByRole('button', { name: 'Custom' }));
+    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ departureMode: 'custom' }));
+    const tornBtns = screen.getAllByRole('button', { name: 'Torn' });
+    await userEvent.click(tornBtns[tornBtns.length - 1]);
+    expect(onChange).toHaveBeenCalledWith({ preferredEndLocation: 'torn' });
+    await userEvent.click(screen.getByRole('button', { name: 'Std' }));
+    expect(onChange).toHaveBeenCalledWith({ travelMethod: 'standard' });
+    await userEvent.click(screen.getByRole('button', { name: 'Airstrip' }));
+    expect(onChange).toHaveBeenCalledWith({ travelMethod: 'airstrip' });
+    await userEvent.click(screen.getByRole('button', { name: 'WLT' }));
+    expect(onChange).toHaveBeenCalledWith({ travelMethod: 'private' });
+    await userEvent.click(screen.getByRole('button', { name: 'None' }));
+    expect(onChange).toHaveBeenCalledWith({ companySpecial: 'none' });
+    for (const cb of screen.getAllByRole('checkbox')) {
+      if (!(cb as HTMLInputElement).disabled) await userEvent.click(cb);
+    }
+    expect(onChange).toHaveBeenCalled();
+
+    // Capacity number input & valid Flying country select
+    const capInput = screen.getByDisplayValue('10');
+    fireEvent.change(capInput, { target: { value: '20' } });
+    expect(onChange).toHaveBeenCalledWith({ capacity: 20 });
+
+    // Valid tt2 settings import code
+    fireEvent.change(importBox, { target: { value: '{"capacity":22}' } });
+    await userEvent.click(screen.getByRole('button', { name: /^Apply$/i }));
+    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ capacity: 22 }));
+  });
+});
+
+describe('TravelPlanView UX', () => {
+  it('renders Wait 17m restock badge, copy action, and blacklist trigger', async () => {
+    const settings = {
+      ...DEFAULT_PLANNER_SETTINGS,
+      capacity: 28,
+      bagMode: 'single' as const,
+      travelMethod: 'business' as const,
+      autoShiftHours: 2,
+      preferredEndLocation: 'abroad' as const,
+      enabledCountries: ['swi' as const],
+      respectAbroadStock: true,
+      allowPausesForRestock: true,
+    };
+    const plan = generateTravelPlan(SAMPLE_ITEMS, settings, NOW);
+    const onBlacklist = vi.fn();
+    render(
+      <TravelPlanView
+        plan={plan}
+        settings={settings}
+        hasActiveFlight={false}
+        onToggleOption={vi.fn()}
+        onBlacklist={onBlacklist}
+      />,
+    );
+
+    expect(screen.getAllByText('Wait 17m').length).toBeGreaterThanOrEqual(1);
+    const copyBtn = screen.getByRole('button', { name: /Copy/i });
+    await userEvent.click(copyBtn);
+    await waitFor(() => expect(screen.getByRole('button', { name: /Copied/i })).toBeInTheDocument());
+  });
+
+  it('supports BETA mode controls, empty plan state, and toggles predictions/alternatives', async () => {
+    const onToggleOption = vi.fn();
+    const onOutboundSourceChange = vi.fn();
+    const onToggleCityCap = vi.fn();
+    const settings = { ...DEFAULT_PLANNER_SETTINGS, enabledCountries: ['swi' as const] };
+    const plan = generateTravelPlan(SAMPLE_ITEMS, settings, NOW, {
+      foreignCatalog: [
+        {
+          country_code: 'swi',
+          country_name: 'Switzerland',
+          item_id: 206,
+          item_name: 'Xanax',
+          category: 'drug',
+          shop_name: 'Black Market',
+          is_black_market: true,
+          shop_buy_price: 900_000,
+          static_sell_price: 880_000,
+          live_cost: 900_000,
+          live_stock: 10,
+          market_price: 830_000,
+          bazaar_average: null,
+          lowest_price: null,
+          city_buy_price: null,
+          city_buy_shop_name: null,
+          market_updated_at: null,
+          bazaar_updated_at: null,
+          catalog_updated_at: new Date(NOW).toISOString(),
+        },
+      ],
+    });
+    render(
+      <TravelPlanView
+        plan={plan}
+        settings={settings}
+        hasActiveFlight={false}
+        betaMode
+        outboundBuySource="best_bulk"
+        respectCityBuyCap
+        onOutboundSourceChange={onOutboundSourceChange}
+        onToggleCityCap={onToggleCityCap}
+        onToggleOption={onToggleOption}
+        onBlacklist={vi.fn()}
+      />,
+    );
+
+    const switches = screen.getAllByRole('switch');
+    await userEvent.click(switches[0]);
+    expect(onToggleOption).toHaveBeenCalled();
+    if (switches[1]) await userEvent.click(switches[1]);
+
+    // Exercise CSV download, outbound source buttons, and city cap toggle
+    const createUrl = vi.fn(() => 'blob:mock');
+    const revokeUrl = vi.fn();
+    Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: createUrl });
+    Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: revokeUrl });
+    await userEvent.click(screen.getByRole('button', { name: /CSV/i }));
+    expect(createUrl).toHaveBeenCalled();
+
+    const bzBtn = screen.queryByRole('button', { name: 'Bazaar avg' });
+    if (bzBtn) {
+      await userEvent.click(bzBtn);
+      expect(onOutboundSourceChange).toHaveBeenCalledWith('bazaar_average');
+    }
+    const cityCapCb = screen.queryByLabelText(/100\/day/i);
+    if (cityCapCb) {
+      await userEvent.click(cityCapCb);
+      expect(onToggleCityCap).toHaveBeenCalled();
+    }
+
+    const emptyPlan = generateTravelPlan([], settings, NOW);
+    render(
+      <TravelPlanView
+        plan={emptyPlan}
+        settings={settings}
+        hasActiveFlight={false}
+        onToggleOption={vi.fn()}
+        onBlacklist={vi.fn()}
+      />,
+    );
+    expect(screen.getByText(/No profitable trips/i)).toBeInTheDocument();
+  });
+});
+
+describe('FiltersPanel, CapacityModal, PrivacyBanner & SiteFooter', () => {
+  beforeEach(() => localStorage.clear());
+
+  it('toggles destination tiers, countries, category select/deselect, and removes blacklisted items', async () => {
+    const onChange = vi.fn();
+    render(
+      <FiltersPanel
+        items={SAMPLE_ITEMS}
+        settings={{ ...DEFAULT_PLANNER_SETTINGS, blacklistedItemIds: [273] }}
+        onChange={onChange}
+      />,
+    );
+
+    await userEvent.click(screen.getByRole('button', { name: 'Short' }));
+    expect(onChange).toHaveBeenCalled();
+    const expandedArgs = onChange.mock.calls[0][0].enabledCountries as string[];
+    expect(expandedArgs).not.toContain('mex');
+
+    await userEvent.click(screen.getByRole('button', { name: /Switzerland/i }));
+    await userEvent.click(screen.getByRole('button', { name: /2\/2/ }));
+    expect(screen.getAllByText('Chamois Plushie').length).toBeGreaterThanOrEqual(2);
+    await userEvent.click(screen.getByRole('button', { name: 'Deselect all' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Select all' }));
+    const removeBlacklistBtns = screen.queryAllByRole('button', { name: /Remove/i });
+    if (removeBlacklistBtns[0]) await userEvent.click(removeBlacklistBtns[0]);
+    expect(onChange).toHaveBeenCalled();
+  });
+
+  it('computes exact Travel 2.0 capacity including Tourism Day doubling and Escape close', async () => {
+    const onApply = vi.fn();
+    const onClose = vi.fn();
+    render(<CapacityModal currentCapacity={10} onApply={onApply} onClose={onClose} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Md +2' }));
+    await userEvent.click(screen.getByRole('button', { name: /10★ Cruise/i }));
+    fireEvent.change(screen.getByLabelText('Faction excursion capacity bonus'), { target: { value: '5' } });
+    // 10 + 5 + 2 + 5 + 5 = 27; Tourism Day doubles to 54
+    await userEvent.click(screen.getByLabelText(/Tourism Day/i));
+    await userEvent.click(screen.getByRole('button', { name: 'Use 54' }));
+    expect(onApply).toHaveBeenCalledWith(54);
+    expect(onClose).toHaveBeenCalled();
+
+    const onEsc = vi.fn();
+    render(<CapacityModal currentCapacity={10} onApply={vi.fn()} onClose={onEsc} />);
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(onEsc).toHaveBeenCalled();
+  });
+
+  it('handles PrivacyBanner opt-out/got-it and SiteFooter data links & telemetry toggle', async () => {
+    const onTel = vi.fn();
+    render(
+      <>
+        <PrivacyBanner onTelemetryChange={onTel} />
+        <SiteFooter />
+      </>,
+    );
+    expect(screen.getByRole('dialog', { name: /Privacy and cookie notice/i })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: /Turn off telemetry/i }));
+    expect(onTel).toHaveBeenCalledWith(false);
+
+    expect(screen.getByRole('link', { name: 'Torn Exchange' })).toHaveAttribute('href', 'https://tornexchange.com');
+    const footerBtn = screen.getByRole('button', { name: /Telemetry:/i });
+    await userEvent.click(footerBtn);
+    expect(footerBtn).toHaveTextContent(/Telemetry: On|Telemetry: Off/);
+  });
+});
+
+describe('TornTravelApp integration & Level 15 guards', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    vi.restoreAllMocks();
+  });
+
+  it('shows Level <15 notice and toggles BETA mode while recovering from corrupt JSON', async () => {
+    localStorage.setItem('torntravel.apiKey.v1', 'validkey123456');
+    // Corrupt JSON must NOT block auto-detection
+    localStorage.setItem('torntravel.settings.v2', '{not-json');
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('selections=info')) {
+        return new Response(JSON.stringify({ access_level: 1, access_type: 'Public Only' }), { status: 200 });
+      }
+      if (url.includes('api.torn.com/user/')) {
+        return new Response(
+          JSON.stringify({
+            player_id: 777,
+            name: 'NewPlayer',
+            level: 12,
+            status: { state: 'Okay', description: 'Okay' },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    render(
+      <TornTravelApp
+        initialItems={SAMPLE_ITEMS}
+        initialForeignCatalog={[]}
+        initialBctPrice={250_000}
+        initialSource="supabase"
+        initialFetchedAtIso={new Date(NOW).toISOString()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByText((_, el) => el?.tagName === 'SPAN' && /traveling unlocks at\s+Level 15/i.test(el.textContent ?? '')),
+      ).toBeInTheDocument();
+    });
+
+    const betaBtn = screen.getByRole('switch', { name: /BETA/i });
+    expect(betaBtn).toHaveAttribute('aria-checked', 'false');
+    await userEvent.click(betaBtn);
+    expect(betaBtn).toHaveAttribute('aria-checked', 'true');
+
+    // Mock anchor.click warning prevention & open profile popover
+    const profileBtn = screen.queryByRole('button', { name: /Account|NewPlayer|API key/i });
+    if (profileBtn) await userEvent.click(profileBtn);
+  });
+
+  it('preserves settled user saved settings even when Torn profile reports different capacity', async () => {
+    localStorage.setItem('torntravel.apiKey.v1', 'validkey123456');
+    localStorage.setItem(
+      'torntravel.settings.v2',
+      JSON.stringify({ capacity: 33, travelMethod: 'private' }),
+    );
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('selections=info')) {
+        return new Response(JSON.stringify({ access_level: 3, access_type: 'Limited Access' }), { status: 200 });
+      }
+      if (url.includes('api.torn.com/user/?selections=')) {
+        return new Response(
+          JSON.stringify({
+            player_id: 3815420,
+            name: 'Veteran',
+            level: 80,
+            property: 'Private Island',
+            status: { state: 'Okay', description: 'Okay' },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('travelinventory')) {
+        return new Response(JSON.stringify({ travelinventory: { capacity: { base: 20 }, inventory: [] } }), { status: 200 });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    render(
+      <TornTravelApp
+        initialItems={SAMPLE_ITEMS}
+        initialForeignCatalog={[]}
+        initialBctPrice={250_000}
+        initialSource="supabase"
+        initialFetchedAtIso={new Date(NOW).toISOString()}
+      />,
+    );
+
+    await waitFor(() => expect(screen.getByDisplayValue('33')).toBeInTheDocument());
+  });
+});

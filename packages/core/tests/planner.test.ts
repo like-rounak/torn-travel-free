@@ -940,12 +940,13 @@ describe('pause for next trip restock', () => {
     assert.equal(withoutPause.trips[0]?.items[0]?.itemId, 273);
     assert.equal(withoutPause.trips[0]?.waitMinutes ?? 0, 0);
 
-    // With pause: waits 15m in Torn, lands right on Panda restock ($2.8M > $560K)
+    // With pause: waits 17m in Torn (15m nominal + 2m -3% fast-flight buffer),
+    // guaranteeing even a 48m fast flight lands at or after the 65m Panda restock ($2.8M > $560K).
     assert.equal(withPause.trips[0]?.items[0]?.itemId, 274);
-    assert.equal(withPause.trips[0]?.waitMinutes, 15);
-    assert.equal(withPause.trips[0]?.departAt, new Date(now + 15 * 60_000).toISOString());
+    assert.equal(withPause.trips[0]?.waitMinutes, 17);
+    assert.equal(withPause.trips[0]?.departAt, new Date(now + 17 * 60_000).toISOString());
     assert.ok(withPause.summary.totalProfit > withoutPause.summary.totalProfit);
-    assert.match(withPause.trips[0]?.note ?? '', /Wait 15m for restock/);
+    assert.match(withPause.trips[0]?.note ?? '', /Wait 17m for restock/);
   });
 
   it('does not pause when waiting cannot increase profit or respectAbroadStock is off', () => {
