@@ -236,6 +236,74 @@ describe('market-feed & /api/market route', () => {
     expect(fetchSpy).toHaveBeenCalled();
     expect(tel.loadPendingTripIntent()).toBeNull();
 
+    // Flush works even after a page reload (prevStatus === null) while returning!
+    fetchSpy.mockClear();
+    tel.savePendingTripIntent({
+      countryCode: 'swi',
+      suggestedItemId: 273,
+      predictedStock: 1200,
+      dataAgeMin: 1,
+      plannerMode: 'classic',
+      travelMethod: 'business',
+      preTripItemIds: [273],
+      startedAtMs: Date.now() - 600_000,
+    });
+    tel.maybeFlushTripOutcome(null, {
+      tornId: 1,
+      name: 'X',
+      state: 'Traveling',
+      description: 'Returning to Torn from Switzerland',
+      destination: 'Switzerland',
+      destinationCode: 'swi',
+      currentTravel: { status: 'returning', countryCode: 'swi', countryName: 'Switzerland', timeLeftMinutes: 20, arrivesAtIso: null },
+      timeLeftSeconds: 1200,
+      hasExactTimer: true,
+      arrivesAtIso: null,
+      departedAtIso: null,
+      methodType: 'Business',
+      isTraveling: true,
+      isAbroad: false,
+      hasPrivateIsland: false,
+      bagItemIds: [273, 273, 273],
+      checkedAtIso: new Date().toISOString(),
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(tel.loadPendingTripIntent()).toBeNull();
+
+    // Landing back in_torn with empty travelinventory must NOT log a false miss_empty
+    fetchSpy.mockClear();
+    tel.savePendingTripIntent({
+      countryCode: 'swi',
+      suggestedItemId: 273,
+      predictedStock: 1200,
+      dataAgeMin: 1,
+      plannerMode: 'classic',
+      travelMethod: 'business',
+      preTripItemIds: [],
+      startedAtMs: Date.now() - 600_000,
+    });
+    tel.maybeFlushTripOutcome('returning', {
+      tornId: 1,
+      name: 'X',
+      state: 'Okay',
+      description: 'Okay',
+      destination: null,
+      destinationCode: null,
+      currentTravel: { status: 'in_torn', countryCode: null, countryName: null, timeLeftMinutes: 0, arrivesAtIso: null },
+      timeLeftSeconds: 0,
+      hasExactTimer: true,
+      arrivesAtIso: null,
+      departedAtIso: null,
+      methodType: null,
+      isTraveling: false,
+      isAbroad: false,
+      hasPrivateIsland: false,
+      bagItemIds: [],
+      checkedAtIso: new Date().toISOString(),
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(tel.loadPendingTripIntent()).toBeNull();
+
     // Expired intent (>12h) returns null and clears storage
     fakeStorage.setItem(
       'torntravel.pendingTrip.v1',

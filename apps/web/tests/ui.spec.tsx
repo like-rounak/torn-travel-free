@@ -188,12 +188,8 @@ describe('SettingsPanel UX', () => {
     fireEvent.change(minStockInput, { target: { value: '250' } });
     expect(onChange).toHaveBeenCalledWith({ minStockOnLanding: 250 });
 
-    // Stock risk toggle (Safe ≥75% / Bal ≥50%) is shown under Respect abroad stock
-    expect(screen.getByText('Stock risk')).toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: 'Bal ≥50%' }));
-    expect(onChange).toHaveBeenCalledWith({ minStockProbability: 0.5 });
-    await userEvent.click(screen.getByRole('button', { name: 'Safe ≥75%' }));
-    expect(onChange).toHaveBeenCalledWith({ minStockProbability: 0.75 });
+    // Stock risk toggle was scrapped — app enforces conservative >=75% silently
+    expect(screen.queryByText('Stock risk')).not.toBeInTheDocument();
   });
 
   it('expands return-before rules, energy/nerve waste sliders, manual travel, clock toggles, and settings import/export', async () => {
@@ -316,7 +312,7 @@ describe('TravelPlanView UX', () => {
     };
     const plan = generateTravelPlan(SAMPLE_ITEMS, settings, NOW);
     const onBlacklist = vi.fn();
-    render(
+    const { container } = render(
       <TravelPlanView
         plan={plan}
         settings={settings}
@@ -327,7 +323,12 @@ describe('TravelPlanView UX', () => {
     );
 
     expect(screen.getAllByText('Wait 17m').length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByText(/\d+%/).length).toBeGreaterThanOrEqual(1);
+    // Pause icon marker on the timeline rail
+    expect(screen.getByLabelText('Wait 17m')).toBeInTheDocument();
+    // Perfect circular country flag node with Switzerland red border
+    expect(container.querySelector('.rounded-full.border-2.border-\\[\\#da291c\\]')).not.toBeNull();
+    // No % stock probability badge shown (defaults silently to >=75%)
+    expect(screen.queryByText(/^\d+%$/)).toBeNull();
     const copyBtn = screen.getByRole('button', { name: /Copy/i });
     await userEvent.click(copyBtn);
     await waitFor(() => expect(screen.getByRole('button', { name: /Copied/i })).toBeInTheDocument());
@@ -386,9 +387,9 @@ describe('TravelPlanView UX', () => {
     const timelinePlane = screen.getByLabelText('In flight');
     expect(timelinePlane).toBeInTheDocument();
     expect(timelinePlane.className).toContain('-left-2.5');
-    // Bumped diagram icon (36px) + list item icons (18px)
+    // Bumped diagram icon (36px) + bumped list item icons (24px)
     expect(container.querySelectorAll('img[width="36"]').length).toBeGreaterThanOrEqual(1);
-    expect(container.querySelectorAll('img[width="18"]').length).toBeGreaterThanOrEqual(1);
+    expect(container.querySelectorAll('img[width="24"]').length).toBeGreaterThanOrEqual(1);
     // Outbound blacklist button
     const outBlacklistBtns = screen.getAllByLabelText('Blacklist outbound Xanax');
     expect(outBlacklistBtns.length).toBeGreaterThanOrEqual(1);

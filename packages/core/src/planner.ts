@@ -1310,7 +1310,8 @@ export function generateTravelPlan(
     : minNullable(settings.maxCashPerTrip, flyCashCap);
   const currentTripCashLimit = minNullable(settings.cashOnHand ?? settings.maxCashPerTrip, flyCashCap);
   const minStockOnLanding = Math.max(0, Math.floor(settings.minStockOnLanding ?? 0));
-  const minProb = settings.minStockProbability ?? 0.75;
+  // Always use conservative >=75% availability confidence (risk toggle removed for simplicity).
+  const minProb = 0.75;
   const demandProfile = options.demandHourProfile ?? null;
 
   const currentTravel: CurrentTravelState | null = options.currentTravel ?? null;

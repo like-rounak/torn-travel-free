@@ -102,9 +102,10 @@ export function clearPendingTripIntent(): void {
 }
 
 /**
- * When a user transitions from `in_abroad` -> `returning` or `in_torn`
- * with a Limited+ key (`bagItemIds` available), diffs locally and sends
- * one anonymous outcome event. Zero names, IDs, or API keys are transmitted.
+ * Emits one anonymous trip outcome once a player starts returning from abroad
+ * (even across page reloads when `prevStatus` is `null`), using Torn's live
+ * `travelinventory` (Limited+ key). Never emits false `miss_empty` when Torn
+ * clears `travelinventory` after landing back in Torn.
  */
 export function maybeFlushTripOutcome(
   prevStatus: UserTravelStatus['currentTravel']['status'] | null,
@@ -112,24 +113,35 @@ export function maybeFlushTripOutcome(
 ): void {
   if (!isTelemetryEnabled()) return;
   if (!Array.isArray(nextUser.bagItemIds)) return;
-  const nextStatus = nextUser.currentTravel.status;
-  const finishedShopping =
-    (prevStatus === 'in_abroad' || prevStatus === 'flying_to') &&
-    (nextStatus === 'returning' || nextStatus === 'in_torn');
-  if (!finishedShopping) return;
 
   const intent = loadPendingTripIntent();
   if (!intent) return;
-  if (
-    prevStatus === 'in_abroad' &&
-    nextUser.currentTravel.countryCode &&
-    nextUser.currentTravel.countryCode !== intent.countryCode
-  ) {
+
+  const nextStatus = nextUser.currentTravel.status;
+  if (nextStatus === 'returning') {
+    if (
+      nextUser.currentTravel.countryCode &&
+      nextUser.currentTravel.countryCode !== intent.countryCode
+    ) {
+      clearPendingTripIntent();
+      return;
+    }
+    const outcome = classifyTripOutcome(intent, nextUser.bagItemIds, Date.now());
     clearPendingTripIntent();
+    sendPayload(outcome);
     return;
   }
 
-  const outcome = classifyTripOutcome(intent, nextUser.bagItemIds, Date.now());
-  clearPendingTripIntent();
-  sendPayload(outcome);
+  if (nextStatus === 'in_torn') {
+    // Only record if newly bought items are still visible in travelinventory; otherwise
+    // Torn has already moved purchases into regular inventory, so clear without logging a false miss.
+    const outcome = classifyTripOutcome(intent, nextUser.bagItemIds, Date.now());
+    clearPendingTripIntent();
+    if (outcome.outcome !== 'miss_empty') {
+      sendPayload(outcome);
+    } else if (prevStatus === 'in_abroad' || prevStatus === 'flying_to') {
+      // Wait: if we observed them abroad/flying moments ago and they returned instantly with empty bag,
+      // skip logging to avoid false misses from inventory emptying.
+    }
+  }
 }

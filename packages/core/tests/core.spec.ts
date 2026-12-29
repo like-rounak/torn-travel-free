@@ -240,6 +240,10 @@ describe('telemetry classification', () => {
     expect(classifyTripOutcome(base, [1, 274], NOW).outcome).toBe('miss_replaced');
     expect(classifyTripOutcome(base, [1, 273, 274], NOW).outcome).toBe('partial_split');
     expect(classifyTripOutcome(base, [1], NOW).outcome).toBe('miss_empty');
+    // Multiset diff: carrying 2x item 273 outbound and buying 3 more abroad counts as a hit!
+    expect(
+      classifyTripOutcome({ ...base, preTripItemIds: [273, 273] }, [273, 273, 273, 273, 273], NOW).outcome,
+    ).toBe('hit');
   });
 });
 
@@ -757,5 +761,75 @@ describe('outbound blacklist & fly-with-cash slider caps ($0 to ∞)', () => {
     );
     expect(liveNearLanding.trips[0]?.isLiveSnapshot).toBe(true);
     expect(liveNearLanding.trips[0]?.items[0]?.itemId).toBe(274);
+  });
+
+  it('strictly enforces >=75% availability floor even if stale settings pass 0.5 and stays stable across all travel phases', () => {
+    const risky = makeItem({
+      country_code: 'swi',
+      item_id: 274,
+      item_name: 'Panda Plushie',
+      stock: 0,
+      last_sellout_at: new Date(NOW).toISOString(),
+      oos_cooldown_p20_min: 35,
+      oos_cooldown_p50_min: 50,
+      oos_cooldown_p80_min: 80,
+      peak_p90_qty: 2000,
+      avg_drain_per_min: 10,
+      cost: 400,
+      market_price: 90_000,
+    });
+    // At 50m (p50 restock), probability is ~0.5 — MUST be blocked by hardcoded 0.75 floor even when caller passes 0.5!
+    const blocked = generateTravelPlan(
+      [risky],
+      {
+        ...DEFAULT_PLANNER_SETTINGS,
+        capacity: 10,
+        travelMethod: 'business',
+        autoShiftHours: 2,
+        enabledCountries: ['swi'],
+        minStockProbability: 0.5,
+        minStockOnLanding: 0,
+        allowPausesForRestock: false,
+      },
+      NOW,
+    );
+    expect(blocked.trips).toEqual([]);
+
+    const steady = makeItem({ country_code: 'swi', item_id: 273, stock: 2500, avg_drain_per_min: 1, cost: 400, market_price: 20_400 });
+    const phases = [
+      { status: 'in_torn' as const, countryCode: null, countryName: null, timeLeftMinutes: 0, arrivesAtIso: null },
+      { status: 'flying_to' as const, countryCode: 'swi' as const, countryName: 'Switzerland', timeLeftMinutes: 25, arrivesAtIso: new Date(NOW + 25 * 60_000).toISOString() },
+      { status: 'flying_to' as const, countryCode: 'swi' as const, countryName: 'Switzerland', timeLeftMinutes: 5, arrivesAtIso: new Date(NOW + 5 * 60_000).toISOString() },
+      { status: 'in_abroad' as const, countryCode: 'swi' as const, countryName: 'Switzerland', timeLeftMinutes: 0, arrivesAtIso: null },
+      { status: 'returning' as const, countryCode: 'swi' as const, countryName: 'Switzerland', timeLeftMinutes: 15, arrivesAtIso: new Date(NOW + 15 * 60_000).toISOString() },
+    ];
+    for (const currentTravel of phases) {
+      for (const allowPausesForRestock of [false, true]) {
+        for (const beta of [false, true]) {
+          const p = generateTravelPlan(
+            [steady, risky],
+            {
+              ...DEFAULT_PLANNER_SETTINGS,
+              capacity: 15,
+              travelMethod: 'business',
+              autoShiftHours: 6,
+              enabledCountries: ['swi'],
+              allowPausesForRestock,
+              rehabTrip: beta,
+              maxCashPerTrip: beta ? 5_000_000 : null,
+              maxCarryFlightCash: beta ? 0 : null,
+            },
+            NOW,
+            {
+              currentTravel,
+              foreignCatalog: beta ? catalogWithXanax : undefined,
+              carriedBagItems: beta && currentTravel.status === 'flying_to' ? [{ itemId: 206, itemName: 'Xanax', qty: 2 }] : undefined,
+            },
+          );
+          expect(Number.isFinite(p.summary.totalProfit)).toBe(true);
+          expect(Number.isFinite(p.summary.profitPerHour)).toBe(true);
+        }
+      }
+    }
   });
 });
