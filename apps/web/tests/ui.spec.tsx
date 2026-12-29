@@ -109,20 +109,38 @@ describe('SettingsPanel UX', () => {
     localStorage.clear();
   });
 
-  it('commits Max. cash per trip slider only on release and supports 1-tap presets', async () => {
+  it('shows Torn buy budget only in BETA, keeps Fly with cash always, and supports shorthand typing', async () => {
     const onChange = vi.fn();
-    render(
+    const { rerender } = render(
       <SettingsPanel
         settings={{ ...DEFAULT_PLANNER_SETTINGS, maxCashPerTrip: 1_000_000, maxCarryFlightCash: 5_000_000 }}
         onChange={onChange}
         bctPrice={250_000}
         connected={false}
+        betaMode={false}
         manualTravel={{ status: 'in_torn', countryCode: null, countryName: null, timeLeftMinutes: 0, arrivesAtIso: null }}
         onManualTravelChange={vi.fn()}
       />,
     );
 
-    const slider = screen.getByLabelText('Maximum cash per trip');
+    // Non-BETA: only Fly with cash is shown
+    expect(screen.queryByLabelText('Torn buy budget')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Fly with cash')).toBeInTheDocument();
+
+    // BETA: both Torn buy budget and Fly with cash are shown
+    rerender(
+      <SettingsPanel
+        settings={{ ...DEFAULT_PLANNER_SETTINGS, maxCashPerTrip: 1_000_000, maxCarryFlightCash: 5_000_000 }}
+        onChange={onChange}
+        bctPrice={250_000}
+        connected={false}
+        betaMode={true}
+        manualTravel={{ status: 'in_torn', countryCode: null, countryName: null, timeLeftMinutes: 0, arrivesAtIso: null }}
+        onManualTravelChange={vi.fn()}
+      />,
+    );
+
+    const slider = screen.getByLabelText('Torn buy budget slider');
     fireEvent.change(slider, { target: { value: '0' } });
     expect(onChange).not.toHaveBeenCalled();
     expect(screen.getByText('release to apply')).toBeInTheDocument();
@@ -136,7 +154,31 @@ describe('SettingsPanel UX', () => {
     await userEvent.click(screen.getAllByRole('button', { name: '$25M' })[0]);
     expect(onChange).toHaveBeenCalledWith({ maxCashPerTrip: 25_000_000 });
 
-    // Fly with cash slider ($0 -> ∞) under Max. cash per trip
+    // Shorthand typed cash inputs (10k, 1.5m, 100000, 0, blank -> ∞)
+    const buyInput = screen.getByLabelText('Torn buy budget');
+    fireEvent.change(buyInput, { target: { value: '1.5m' } });
+    fireEvent.blur(buyInput);
+    expect(onChange).toHaveBeenCalledWith({ maxCashPerTrip: 1_500_000 });
+
+    fireEvent.change(buyInput, { target: { value: '100000' } });
+    fireEvent.keyDown(buyInput, { key: 'Enter' });
+    fireEvent.blur(buyInput);
+    expect(onChange).toHaveBeenCalledWith({ maxCashPerTrip: 100_000 });
+
+    const flyInput = screen.getByLabelText('Fly with cash');
+    fireEvent.change(flyInput, { target: { value: '10k' } });
+    fireEvent.blur(flyInput);
+    expect(onChange).toHaveBeenCalledWith({ maxCarryFlightCash: 10_000 });
+
+    fireEvent.change(flyInput, { target: { value: 'abc' } });
+    fireEvent.blur(flyInput);
+    expect(flyInput.className).toContain('border-[#f87171]');
+
+    fireEvent.change(flyInput, { target: { value: '' } });
+    fireEvent.blur(flyInput);
+    expect(onChange).toHaveBeenCalledWith({ maxCarryFlightCash: null });
+
+    // Fly with cash slider ($0 -> ∞) under Torn buy budget
     const flySlider = screen.getByLabelText('Maximum cash to fly with');
     fireEvent.change(flySlider, { target: { value: '0' } });
     fireEvent.pointerUp(flySlider);
@@ -181,11 +223,12 @@ describe('SettingsPanel UX', () => {
     await userEvent.click(enabledCb);
     expect(onChange).toHaveBeenCalledWith({ allowPausesForRestock: true });
 
-    // Min. stock on landing numeric input defaults to 1000 and allows clearing/typing
+    // Min. stock on landing commits on blur (avoids heavy beam search per keystroke)
     const minStockInput = screen.getByLabelText('Min. stock on landing');
     expect(minStockInput).toHaveValue(1000);
-    fireEvent.change(minStockInput, { target: { value: '' } });
     fireEvent.change(minStockInput, { target: { value: '250' } });
+    expect(onChange).not.toHaveBeenCalledWith({ minStockOnLanding: 250 });
+    fireEvent.blur(minStockInput);
     expect(onChange).toHaveBeenCalledWith({ minStockOnLanding: 250 });
 
     // Stock risk toggle was scrapped — app enforces conservative >=75% silently
@@ -583,9 +626,16 @@ describe('TornTravelApp integration & Level 15 guards', () => {
     // Mock anchor.click warning prevention & open profile popover
     const profileBtn = screen.queryByRole('button', { name: /Account|NewPlayer|API key/i });
     if (profileBtn) await userEvent.click(profileBtn);
+
+    // Donate button opens popup linking Lithium69 [3815420]
+    const donateBtn = screen.getByRole('button', { name: /Donate to support/i });
+    await userEvent.click(donateBtn);
+    const link = await screen.findByRole('link', { name: /Lithium69 \[3815420\]/i });
+    expect(link).toHaveAttribute('href', 'https://www.torn.com/profiles.php?XID=3815420');
+    await userEvent.click(screen.getByRole('button', { name: /Close donate modal/i }));
   });
 
-  it('preserves settled user saved settings even when Torn profile reports different capacity', async () => {
+  it('preserves settled user saved settings even when Torn profile reports different capacity and displays Torn avatar', async () => {
     localStorage.setItem('torntravel.apiKey.v1', 'validkey123456');
     localStorage.setItem(
       'torntravel.settings.v2',
@@ -603,6 +653,7 @@ describe('TornTravelApp integration & Level 15 guards', () => {
             player_id: 3815420,
             name: 'Veteran',
             level: 80,
+            profile_image: 'https://profileimages.torn.com/3815420-test.png',
             property: 'Private Island',
             status: { state: 'Okay', description: 'Okay' },
           }),
@@ -626,5 +677,6 @@ describe('TornTravelApp integration & Level 15 guards', () => {
     );
 
     await waitFor(() => expect(screen.getByDisplayValue('33')).toBeInTheDocument());
+    expect(screen.getByAltText('Veteran')).toHaveAttribute('src', 'https://profileimages.torn.com/3815420-test.png');
   });
 });

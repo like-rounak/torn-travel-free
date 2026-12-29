@@ -1003,4 +1003,33 @@ describe('outbound blacklist & fly-with-cash slider caps ($0 to ∞)', () => {
     );
     expect(bctSkipped.trips.filter((t) => t.countryCode === 'mex')).toHaveLength(0);
   });
+
+  it('defaults market tax and pause-filling ON and safely validates Torn profile_image URLs', () => {
+    expect(DEFAULT_PLANNER_SETTINGS.applyMarketTax).toBe(true);
+    expect(DEFAULT_PLANNER_SETTINGS.allowPausesForRestock).toBe(true);
+
+    const valid = parseTornProfileStatus({
+      player_id: 3815420,
+      name: 'Lithium69',
+      profile_image: 'https://profileimages.torn.com/3815420-abc.png',
+      status: { state: 'Okay' },
+    });
+    expect(valid.profileImageUrl).toBe('https://profileimages.torn.com/3815420-abc.png');
+
+    const badHost = parseTornProfileStatus({
+      player_id: 1,
+      name: 'Evil',
+      profile_image: 'https://evil.example/avatar.png',
+      status: { state: 'Okay' },
+    });
+    expect(badHost.profileImageUrl).toBeNull();
+
+    const badScheme = parseTornProfileStatus({
+      player_id: 1,
+      name: 'Http',
+      profile_image: 'http://profileimages.torn.com/1.png',
+      status: { state: 'Okay' },
+    });
+    expect(badScheme.profileImageUrl).toBeNull();
+  });
 });

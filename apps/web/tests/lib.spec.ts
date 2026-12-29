@@ -1,11 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_PLANNER_SETTINGS } from '@torn-travel/core';
 import {
+  formatCashInputValue,
   formatClock,
   formatCountdown,
   formatDurationShort,
   formatFlightHHMM,
   formatMoney,
+  parseCashInput,
   resolveTimeOnlyWindow,
   toLocalDateTimeInput,
   toLocalTimeInput,
@@ -53,6 +55,28 @@ describe('web lib format helpers', () => {
     expect(overnight?.isOvernight).toBe(true);
     expect(Date.parse(overnight!.endTimeIso) - Date.parse(overnight!.startTimeIso)).toBe(8 * 3600_000);
     expect(resolveTimeOnlyWindow('25:00', '06:00', now)).toBeNull();
+
+    // Shorthand cash parser & formatter
+    expect(parseCashInput('10k')).toEqual({ ok: true, value: 10_000 });
+    expect(parseCashInput('100K')).toEqual({ ok: true, value: 100_000 });
+    expect(parseCashInput('1m')).toEqual({ ok: true, value: 1_000_000 });
+    expect(parseCashInput('1.5m')).toEqual({ ok: true, value: 1_500_000 });
+    expect(parseCashInput('2.25b')).toEqual({ ok: true, value: 2_250_000_000 });
+    expect(parseCashInput('100000')).toEqual({ ok: true, value: 100_000 });
+    expect(parseCashInput('$1,500,000')).toEqual({ ok: true, value: 1_500_000 });
+    expect(parseCashInput('0')).toEqual({ ok: true, value: 0 });
+    expect(parseCashInput('')).toEqual({ ok: true, value: null });
+    expect(parseCashInput('∞')).toEqual({ ok: true, value: null });
+    expect(parseCashInput('inf')).toEqual({ ok: true, value: null });
+    expect(parseCashInput('-5m')).toEqual({ ok: false });
+    expect(parseCashInput('abc')).toEqual({ ok: false });
+    expect(parseCashInput('9999999999999')).toEqual({ ok: false });
+    expect(formatCashInputValue(null)).toBe('');
+    expect(formatCashInputValue(0)).toBe('0');
+    expect(formatCashInputValue(10_000)).toBe('10k');
+    expect(formatCashInputValue(1_500_000)).toBe('1.5m');
+    expect(formatCashInputValue(2_000_000_000)).toBe('2b');
+    expect(formatCashInputValue(123_456)).toBe('123456');
   });
 });
 
@@ -62,12 +86,12 @@ describe('settings codec', () => {
       ...DEFAULT_PLANNER_SETTINGS,
       capacity: 29,
       cashOnHand: 999_999,
-      allowPausesForRestock: true,
+      allowPausesForRestock: false,
     });
     expect(code.startsWith('tt2:')).toBe(true);
     const decoded = decodeSettingsCode(code);
     expect(decoded.capacity).toBe(29);
-    expect(decoded.allowPausesForRestock).toBe(true);
+    expect(decoded.allowPausesForRestock).toBe(false);
     expect('cashOnHand' in decoded).toBe(false);
     expect('travelMethod' in decoded).toBe(false);
 
