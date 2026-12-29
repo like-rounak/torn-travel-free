@@ -901,6 +901,25 @@ describe('TornTravelApp integration & Level 15 guards', () => {
     await waitFor(() => expect(screen.getAllByText('6 in shop').length).toBeGreaterThan(0));
     expect(screen.queryByText('75%')).toBeNull();
 
+    // Verify no-key City-shops-only reason renders directly inside Pack outbound (sell) cells
+    const noKeyPlan = generateTravelPlan(
+      SAMPLE_ITEMS,
+      { ...DEFAULT_PLANNER_SETTINGS, enabledCountries: ['swi'], minStockOnLanding: 0 },
+      NOW,
+      { foreignCatalog: trenchCatalog },
+    );
+    render(
+      <TravelPlanView
+        plan={noKeyPlan}
+        settings={{ ...DEFAULT_PLANNER_SETTINGS, enabledCountries: ['swi'], minStockOnLanding: 0 }}
+        hasActiveFlight={false}
+        betaMode
+        onToggleOption={vi.fn()}
+        onBlacklist={vi.fn()}
+      />,
+    );
+    expect(screen.getAllByText(/Connect an API key \(Public\)/i).length).toBeGreaterThan(0);
+
     // Clicking outbound redirect link marks pending refresh; returning to tab after >=10s forces immediate re-poll!
     const buyLink = screen.getAllByRole('link', { name: /Trench Coat/i })[0];
     fireEvent.click(buyLink);

@@ -813,7 +813,7 @@ export const TravelPlanView = memo(function TravelPlanView({
                       </>
                     ) : !trip.outboundItems || trip.outboundItems.length === 0 ? (
                       <div className="text-[11px] text-[#677080]">
-                        Out: {trip.isCurrentTrip ? (trip.noOutboundReason ?? 'Already traveling') : 'Fly empty'}
+                        Out: {trip.noOutboundReason ?? (trip.isCurrentTrip ? 'Already traveling' : 'Fly empty')}
                       </div>
                     ) : (
                       <div className="flex flex-col gap-1.5">
@@ -1053,7 +1053,7 @@ export const TravelPlanView = memo(function TravelPlanView({
                         </div>
                       ) : !trip.outboundItems || trip.outboundItems.length === 0 ? (
                         <span className="text-[12px] text-[#555d6e]">
-                          {trip.isCurrentTrip ? (trip.noOutboundReason ?? 'Already traveling') : 'Fly empty'}
+                          {trip.noOutboundReason ?? (trip.isCurrentTrip ? 'Already traveling' : 'Fly empty')}
                         </span>
                       ) : (
                         <div className="flex flex-col gap-1.5">
