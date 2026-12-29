@@ -862,3 +862,108 @@ describe('timeline indicators, confidence calibration & active carried bag', () 
     assert.equal(t1.totalCashNeeded, 0);
   });
 });
+
+describe('Max. cash per trip (infinite vs wallet cashOnHand)', () => {
+  const now = Date.parse('2026-12-29T10:00:00.000Z');
+  const items: TravelMarketItem[] = [
+    makeItem({
+      country_code: 'haw',
+      country_name: 'Hawaii',
+      country_short_name: 'Hawaii',
+      country_tier: 2,
+      standard_min: 127,
+      airstrip_min: 89,
+      private_min: 63,
+      business_min: 38,
+      item_id: 421,
+      item_name: 'Large Suitcase',
+      category: 'other',
+      stock: 100,
+      cost: 10_000_000,
+      market_price: 10_500_000,
+    }),
+    makeItem({
+      country_code: 'uni',
+      country_name: 'United Kingdom',
+      country_short_name: 'UK',
+      country_tier: 2,
+      standard_min: 151,
+      airstrip_min: 106,
+      private_min: 76,
+      business_min: 45,
+      item_id: 266,
+      item_name: 'Nessie Plushie',
+      category: 'plushie',
+      stock: 500,
+      cost: 200,
+      market_price: 40_000,
+    }),
+  ];
+
+  it('treats maxCashPerTrip=null (∞) as truly unlimited when in Torn even if wallet cashOnHand is 0 or tiny', () => {
+    const withZeroWallet = generateTravelPlan(
+      items,
+      {
+        ...DEFAULT_PLANNER_SETTINGS,
+        capacity: 28,
+        travelMethod: 'business',
+        autoShiftHours: 4,
+        cashOnHand: 0,
+        maxCashPerTrip: null,
+        respectAbroadStock: true,
+      },
+      now,
+    );
+    assert.ok(withZeroWallet.trips.length > 0);
+    assert.equal(withZeroWallet.trips[0].items[0]?.itemId, 421);
+    assert.equal(withZeroWallet.trips[0].items[0]?.qty, 28);
+    assert.ok(withZeroWallet.evaluatedItems.some((e) => e.item.item_id === 421 && e.maxAffordableQty === 28));
+
+    const withSmallWallet = generateTravelPlan(
+      items,
+      {
+        ...DEFAULT_PLANNER_SETTINGS,
+        capacity: 28,
+        travelMethod: 'business',
+        autoShiftHours: 4,
+        cashOnHand: 5_000,
+        maxCashPerTrip: null,
+        respectAbroadStock: true,
+      },
+      now,
+    );
+    assert.equal(withSmallWallet.trips[0].items[0]?.itemId, 421);
+    assert.equal(withSmallWallet.trips[0].items[0]?.qty, 28);
+  });
+
+  it('still caps an already active in-flight trip to live wallet cashOnHand while future Torn trips use ∞', () => {
+    const plan = generateTravelPlan(
+      items,
+      {
+        ...DEFAULT_PLANNER_SETTINGS,
+        capacity: 28,
+        travelMethod: 'business',
+        autoShiftHours: 6,
+        cashOnHand: 5_000,
+        maxCashPerTrip: null,
+        respectAbroadStock: true,
+      },
+      now,
+      {
+        currentTravel: {
+          status: 'flying_to',
+          countryCode: 'uni',
+          countryName: 'United Kingdom',
+          timeLeftMinutes: 10,
+          arrivesAtIso: new Date(now + 10 * 60_000).toISOString(),
+        },
+      },
+    );
+    assert.equal(plan.trips[0].isCurrentTrip, true);
+    assert.ok(plan.trips[0].totalCashNeeded <= 5_000);
+    assert.equal(plan.trips[0].items[0]?.qty, 25); // floor(5000 / 200)
+    // Subsequent trip from Torn uses ∞ -> full 28x Large Suitcase
+    assert.equal(plan.trips[1]?.items[0]?.itemId, 421);
+    assert.equal(plan.trips[1]?.items[0]?.qty, 28);
+  });
+});
