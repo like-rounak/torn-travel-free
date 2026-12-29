@@ -284,12 +284,16 @@ export interface PlannerSettings {
   enabledCategories: Record<ItemCategory, boolean>;
   disabledItemIds: number[];
   enabledCountries: CountryCode[];
-  /** Cash currently carried (auto-detected via Limited+ API key only). Null = unlimited. */
+  /** Cash currently carried (auto-detected via Limited access API key only). Null = unlimited. */
   cashOnHand: number | null;
   /** Max total cash per subsequent trip from Torn (0 = $0, null = ∞). */
   maxCashPerTrip: number | null;
   /** Max wallet cash to carry abroad on flights (0 = $0 mug-safe, null = ∞). */
   maxCarryFlightCash?: number | null;
+  /** When true (BETA default), outbound buys only use Torn City shops with verified stock. */
+  outboundCityOnly?: boolean;
+  /** When false (BETA default), Arms Dealer weapons & armor are excluded from outbound buys. */
+  outboundIncludeWeapons?: boolean;
   blacklistedItemIds: number[];
   /** Outbound-only blacklist (items excluded from packing to sell abroad in BETA mode). */
   blacklistedOutboundItemIds?: number[];
@@ -479,6 +483,14 @@ export interface MarketListing {
   amount: number;
 }
 
+export interface CityShopLiveEntry {
+  price: number;
+  inStock: number;
+  shopName: string;
+}
+
+export type CityShopLiveStock = Record<number, CityShopLiveEntry>;
+
 export interface PlannerOptions {
   currentTravel?: CurrentTravelState | null;
   bctPrice?: number;
@@ -493,8 +505,10 @@ export interface PlannerOptions {
   respectCityBuyCap?: boolean;
   /** In-memory carried bag items for valuing what the player can sell abroad on Trip #1 (BETA). */
   carriedBagItems?: CarriedBagItem[];
-  /** Live per-listing Torn market prices for unique outbound weapons/armor (fetched only in Torn + active tab). */
+  /** Live per-listing Torn Item Market prices for outbound buys (fetched only in Torn + active tab). */
   marketListingsByItem?: Record<number, MarketListing[]>;
+  /** Live Torn City Shop stock/prices from /v2/torn/cityshops (fetched only in Torn + active tab). */
+  cityShopLiveStock?: CityShopLiveStock;
 }
 
 export type OutboundBuySource =
@@ -540,11 +554,15 @@ export interface OutboundBagItem {
   totalCost: number;
   totalRevenue: number;
   profit: number;
-  /** True when item is a unique weapon/armor (individually priced per listing on Item Market). */
+  /** True when item is an Arms Dealer weapon/armor (unique stat roll per listing). */
   isUniqueEquip?: boolean;
-  /** True when unique weapon/armor quantity/prices came from live Torn v2 market listings. */
+  /** True when Item Market quantity/prices were verified against live Torn v2 listings. */
   listingVerified?: boolean;
-  /** Exact per-unit listing prices summed into totalCost (when verified live unique weapon/armor). */
+  /** True when City Shop price/stock was verified against live Torn v2 /torn/cityshops. */
+  cityStockVerified?: boolean;
+  /** Live City Shop stock count when verified. */
+  cityInStock?: number;
+  /** Exact per-unit listing prices summed into totalCost (when verified against live listings). */
   unitPrices?: number[];
 }
 
@@ -581,6 +599,7 @@ export interface TwoWayOptions {
   bctPrice?: number;
   timing?: PlayerTimingState | null;
   marketListingsByItem?: Record<number, MarketListing[]>;
+  cityShopLiveStock?: CityShopLiveStock;
 }
 
 export interface TwoWayPlanResult {

@@ -132,6 +132,8 @@ function sanitizeSettingsObject(parsed: Record<string, unknown>): Partial<Planne
       case 'rehabTrip':
       case 'showStockPrediction':
       case 'showAlternativeItem':
+      case 'outboundCityOnly':
+      case 'outboundIncludeWeapons':
         if (typeof val === 'boolean') out[k] = val;
         break;
       case 'capacity': {

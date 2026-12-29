@@ -422,7 +422,7 @@ export const SettingsPanel = memo(function SettingsPanel({
                 </span>
               </span>
             ) : (
-              <span className="text-[12px] text-[#677080]">Auto (Limited+ key)</span>
+              <span className="text-[12px] text-[#677080]">Auto (Limited access)</span>
             )}
           </div>
 
@@ -525,6 +525,41 @@ export const SettingsPanel = memo(function SettingsPanel({
               <p className="mt-1 text-[11px] text-[#677080]">
                 Spent in Torn on outbound buys (type 10k, 1.5m, 100000, or blank for ∞).
               </p>
+
+              <div className="mt-3 space-y-2 rounded border border-[#20242c] bg-[#14171d] p-2.5">
+                <label className="flex cursor-pointer items-start gap-2.5">
+                  <input
+                    type="checkbox"
+                    checked={settings.outboundCityOnly ?? true}
+                    onChange={(e) => onChange({ outboundCityOnly: e.target.checked })}
+                    className="mt-0.5 h-3.5 w-3.5 accent-[#3b82f6]"
+                  />
+                  <span>
+                    <span className="block text-[12px] font-medium text-[#eceef2]">
+                      Buy in Torn City shops only
+                    </span>
+                    <span className="block text-[11px] text-[#677080]">
+                      Uses your API key (Public) to check live City Shop stock. Turn off to include Item Market / Bazaar.
+                    </span>
+                  </span>
+                </label>
+                <label className="flex cursor-pointer items-start gap-2.5">
+                  <input
+                    type="checkbox"
+                    checked={settings.outboundIncludeWeapons ?? false}
+                    onChange={(e) => onChange({ outboundIncludeWeapons: e.target.checked })}
+                    className="mt-0.5 h-3.5 w-3.5 accent-[#3b82f6]"
+                  />
+                  <span>
+                    <span className="block text-[12px] font-medium text-[#eceef2]">
+                      Include weapons &amp; armor
+                    </span>
+                    <span className="block text-[11px] text-[#677080]">
+                      Includes Arms Dealer weapons and armor when selling abroad.
+                    </span>
+                  </span>
+                </label>
+              </div>
             </div>
           )}
 

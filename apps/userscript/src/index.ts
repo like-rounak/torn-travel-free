@@ -2,7 +2,7 @@ import {
   DEFAULT_BCT_PRICE,
   DEFAULT_PLANNER_SETTINGS,
   generateTravelPlan,
-  isUniqueOutboundEquip,
+  type CityShopLiveStock,
   type DemandDowHourProfile,
   type DemandHourProfileMap,
   type ForeignSellCatalogItem,
@@ -22,7 +22,7 @@ import {
   triggerOptInAlert,
 } from './platform';
 import { decodeSettingsCode } from './settings-codec';
-import { TornApiError, fetchItemMarketListings, fetchTornUserSnapshot } from './torn-api';
+import { TornApiError, fetchCityShopsLive, fetchItemMarketListings, fetchTornUserSnapshot } from './torn-api';
 import { TornTravelHud, type AlertPrefs } from './ui/hud';
 import { syncPageBadges } from './ui/page-badges';
 
@@ -120,6 +120,8 @@ function bootstrap(): void {
   let user: UserTravelStatus | null = null;
   let plan: TravelPlanResult | null = null;
   let marketListingsByItem: Record<number, MarketListing[]> = {};
+  let cityShopLiveStock: CityShopLiveStock | undefined = undefined;
+  let lastCityShopsPollMs = 0;
   let lastListingPollMs = 0;
   let loading = false;
   let errorMessage: string | null = null;
@@ -188,6 +190,7 @@ function bootstrap(): void {
               foreignCatalog: marketFeed.foreignCatalog,
               carriedBagItems: user?.bagItems,
               marketListingsByItem,
+              cityShopLiveStock,
             }
           : {}),
       });
@@ -269,17 +272,35 @@ function bootstrap(): void {
     }
   };
 
+  const refreshCityShops = async (force = false) => {
+    const { key } = getActiveApiKey();
+    if (!betaMode || !key || document.visibilityState !== 'visible') return;
+    if (user && user.currentTravel.status !== 'in_torn') return;
+    if (Date.now() < rateLimitUntilMs) return;
+    if (!force && Date.now() - lastCityShopsPollMs < MARKET_CACHE_MS) return;
+    lastCityShopsPollMs = Date.now();
+    try {
+      cityShopLiveStock = await fetchCityShopsLive(key);
+    } catch (err) {
+      if (err instanceof TornApiError && err.rateLimited) {
+        rateLimitUntilMs = Date.now() + 120_000;
+      }
+    }
+  };
+
   const refreshUniqueMarketListings = async () => {
     const { key } = getActiveApiKey();
-    if (!betaMode || !key || !marketFeed?.foreignCatalog || document.visibilityState !== 'visible') return;
+    if ((settings.outboundCityOnly ?? true) || !betaMode || !key || !marketFeed?.foreignCatalog || document.visibilityState !== 'visible') return;
     if (user && user.currentTravel.status !== 'in_torn') return;
     if (Date.now() < rateLimitUntilMs) return;
     if (Date.now() - lastListingPollMs < LISTING_POLL_COOLDOWN_MS) return;
 
+    const includeWeapons = settings.outboundIncludeWeapons ?? false;
     const uniqueIds = [
       ...new Set(
         marketFeed.foreignCatalog
-          .filter((fc) => isUniqueOutboundEquip(fc) && !fc.is_black_market)
+          .filter((fc) => (includeWeapons || fc.shop_name !== 'Arms Dealer') && !fc.is_black_market)
+          .filter((fc) => (fc.market_price && fc.market_price > 0 && fc.market_price < fc.static_sell_price) || (fc.lowest_price && fc.lowest_price > 0 && fc.lowest_price < fc.static_sell_price))
           .map((fc) => fc.item_id),
       ),
     ].slice(0, MAX_LISTINGS_PER_POLL);
@@ -336,7 +357,7 @@ function bootstrap(): void {
     loading = true;
     computeAndRender();
     await Promise.all([refreshMarket(force), refreshProfile(force)]);
-    await refreshUniqueMarketListings();
+    await Promise.all([refreshCityShops(force), refreshUniqueMarketListings()]);
     loading = false;
     computeAndRender();
   };
@@ -351,7 +372,7 @@ function bootstrap(): void {
       betaMode = !betaMode;
       storageSet('beta', betaMode ? '1' : '0');
       computeAndRender();
-      if (betaMode) void refreshUniqueMarketListings().then(computeAndRender);
+      if (betaMode) void Promise.all([refreshCityShops(true), refreshUniqueMarketListings()]).then(computeAndRender);
     },
     onToggleBadges: () => {
       badgesEnabled = !badgesEnabled;
@@ -380,6 +401,7 @@ function bootstrap(): void {
       storageRemove('apiKey');
       user = null;
       marketListingsByItem = {};
+      cityShopLiveStock = undefined;
       pollPaused = false;
       errorMessage = null;
       computeAndRender();

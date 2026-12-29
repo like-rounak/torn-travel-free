@@ -98,7 +98,7 @@ export default function PrivacyPage() {
           <p className="text-[13px] text-[#9aa3b2]">
             To keep predictions accurate and learn which features help players most without asking for surveys,
             torn.travel sends tiny anonymous counters (e.g., BETA toggle, copy/CSV clicks) and — for users with a
-            Limited+ key — an anonymous outcome comparing the suggested item against what was actually bought abroad.
+            Limited access key — an anonymous outcome comparing the suggested item against what was actually bought abroad.
             All timestamps are floored to 15-minute UTC buckets, and stock/age values are bucketed ranges.
           </p>
           <pre className="font-mono-num overflow-x-auto rounded border border-[#20242c] bg-[#0b0c0e] p-3 text-[11px] text-[#93c5fd]">

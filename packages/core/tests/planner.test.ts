@@ -589,7 +589,7 @@ describe('BETA two-way live trading solver', () => {
     const plan = computeTwoWayTradePlan(
       travelItems,
       foreignCatalog,
-      { ...DEFAULT_PLANNER_SETTINGS, capacity: 28, travelMethod: 'business', enabledCountries: ['uni', 'haw', 'mex'] },
+      { ...DEFAULT_PLANNER_SETTINGS, capacity: 28, travelMethod: 'business', enabledCountries: ['uni', 'haw', 'mex'], outboundCityOnly: false, outboundIncludeWeapons: true },
       now,
       { outboundBuySource: 'best_bulk' },
     );
@@ -616,7 +616,7 @@ describe('BETA two-way live trading solver', () => {
     const plan = computeTwoWayTradePlan(
       travelItems,
       foreignCatalog,
-      { ...DEFAULT_PLANNER_SETTINGS, capacity: 28, maxCashPerTrip: 25_000_000, enabledCountries: ['uni'] },
+      { ...DEFAULT_PLANNER_SETTINGS, capacity: 28, maxCashPerTrip: 25_000_000, enabledCountries: ['uni'], outboundCityOnly: false },
       now,
       { outboundBuySource: 'best_bulk' },
     );
@@ -660,6 +660,7 @@ describe('BETA two-way live trading solver', () => {
         enabledCountries: ['uni'],
         respectAbroadStock: true,
         minStockOnLanding: 0,
+        outboundCityOnly: false,
       },
       now,
       {
@@ -702,6 +703,7 @@ describe('BETA two-way live trading solver', () => {
         enabledCountries: ['uni'],
         respectAbroadStock: true,
         minStockOnLanding: 0,
+        outboundCityOnly: false,
       },
       now,
       {
@@ -1661,9 +1663,13 @@ describe('BETA cash split (buy in Torn vs carry on flight)', () => {
         travelMethod: 'business',
         autoShiftHours: 4,
         enabledCountries: ['uni'],
+        outboundCityOnly: false,
       },
       now,
-      { foreignCatalog: mkCatalog(25_000) }, // 10 × $25K = $250K rev >= $200K inbound!
+      {
+        foreignCatalog: mkCatalog(25_000), // 10 × $25K = $250K rev >= $200K inbound!
+        marketListingsByItem: { 206: [{ price: 10_000, amount: 10 }] },
+      },
     );
     const t = plan.trips[0];
     assert.equal(t.buyHereCash, 100_000);
@@ -1681,9 +1687,13 @@ describe('BETA cash split (buy in Torn vs carry on flight)', () => {
         autoShiftHours: 4,
         enabledCountries: ['uni'],
         minStockOnLanding: 0,
+        outboundCityOnly: false,
       },
       now,
-      { foreignCatalog: mkCatalog(15_000) }, // 10 × $15K = $150K rev < $200K inbound -> fly $50K!
+      {
+        foreignCatalog: mkCatalog(15_000), // 10 × $15K = $150K rev < $200K inbound -> fly $50K!
+        marketListingsByItem: { 206: [{ price: 10_000, amount: 10 }] },
+      },
     );
     const t = plan.trips[0];
     assert.equal(t.buyHereCash, 100_000);

@@ -544,7 +544,12 @@ export class TornTravelHud {
         card.appendChild(box);
       }
 
-      if (state.betaMode && first.outboundItems && first.outboundItems.length > 0) {
+      if (state.betaMode && (!first.outboundItems || first.outboundItems.length === 0) && first.noOutboundReason) {
+        card.appendChild(el('div', 'ttf-hr'));
+        const reasonEl = el('div', 'ttf-muted', `Out: ${first.noOutboundReason}`);
+        reasonEl.style.fontSize = '10px';
+        card.appendChild(reasonEl);
+      } else if (state.betaMode && first.outboundItems && first.outboundItems.length > 0) {
         card.appendChild(el('div', 'ttf-hr'));
         const lbl = el('div', 'ttf-amber', 'Pack outbound (sell)');
         lbl.style.fontSize = '10px';
@@ -558,8 +563,14 @@ export class TornTravelHud {
           a.target = '_blank';
           a.rel = 'noreferrer noopener';
           const badges = el('div', 'ttf-wrap');
-          if (oi.isUniqueEquip && !oi.listingVerified) badges.appendChild(el('span', 'ttf-chip wait', '1× uniq'));
-          if (oi.listingVerified) badges.appendChild(el('span', 'ttf-chip safe', 'live mkt'));
+          if (oi.cityStockVerified && oi.cityInStock !== undefined) {
+            badges.appendChild(el('span', 'ttf-chip safe', `${oi.cityInStock} in shop`));
+          }
+          if (oi.listingVerified !== undefined) {
+            badges.appendChild(
+              el('span', `ttf-chip ${oi.listingVerified ? 'safe' : 'wait'}`, oi.listingVerified ? 'live mkt' : oi.isUniqueEquip ? '1× uniq' : '1× est'),
+            );
+          }
           row.append(a, badges);
           const sub = el(
             'div',
@@ -851,6 +862,14 @@ export class TornTravelHud {
     addToggle('Respect abroad stock (≥75% only)', state.settings.respectAbroadStock, (v) =>
       this.actions.onUpdateSettings({ respectAbroadStock: v }),
     );
+    if (state.betaMode) {
+      addToggle('Buy in Torn City shops only', state.settings.outboundCityOnly ?? true, (v) =>
+        this.actions.onUpdateSettings({ outboundCityOnly: v }),
+      );
+      addToggle('Include weapons & armor (outbound)', state.settings.outboundIncludeWeapons ?? false, (v) =>
+        this.actions.onUpdateSettings({ outboundIncludeWeapons: v }),
+      );
+    }
     if (state.settings.respectAbroadStock) {
       const floorRow = el('div', 'ttf-row');
       floorRow.appendChild(el('span', 'ttf-muted', 'Min stock on landing'));

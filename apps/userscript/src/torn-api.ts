@@ -1,6 +1,7 @@
 import {
   EXTERNAL_APIS,
   parseTornProfileStatus,
+  type CityShopLiveStock,
   type MarketListing,
   type TornKeyTier,
   type UserTravelStatus,
@@ -234,4 +235,73 @@ export async function fetchItemMarketListings(
   }
   listings.sort((a, b) => a.price - b.price);
   return listings;
+}
+
+interface CityShopItemRaw {
+  id?: number;
+  item_id?: number;
+  price?: number;
+  cost?: number;
+  in_stock?: number;
+  amount?: number;
+  quantity?: number;
+  stock?: number;
+}
+
+interface CityShopRaw {
+  name?: string;
+  inventory?: CityShopItemRaw[];
+  stocks?: CityShopItemRaw[];
+  items?: CityShopItemRaw[];
+}
+
+interface CityShopsV2Response {
+  cityshops?: CityShopRaw[] | Record<string, CityShopRaw>;
+  shops?: CityShopRaw[] | Record<string, CityShopRaw>;
+  error?: { code?: number; error?: string };
+}
+
+/** Fetches live Torn City Shop stock/prices in 1 call (Public key works). */
+export async function fetchCityShopsLive(apiKey: string): Promise<CityShopLiveStock> {
+  const clean = apiKey.trim();
+  if (!clean) return {};
+  const data = await httpGetJson<CityShopsV2Response>(
+    `${EXTERNAL_APIS.TORN_API_V2}/torn/cityshops?key=${encodeURIComponent(clean)}`,
+  );
+  if (data.error) {
+    throw new TornApiError(data.error.error || `Torn API Error #${data.error.code}`, data.error.code);
+  }
+  const container = data.cityshops ?? data.shops;
+  const shopList: CityShopRaw[] = Array.isArray(container)
+    ? container
+    : container && typeof container === 'object'
+      ? Object.values(container)
+      : [];
+  const result: CityShopLiveStock = {};
+  for (const shop of shopList) {
+    if (!shop || typeof shop !== 'object') continue;
+    const shopName = typeof shop.name === 'string' && shop.name.trim() ? shop.name.trim() : 'City Shop';
+    const items = Array.isArray(shop.inventory)
+      ? shop.inventory
+      : Array.isArray(shop.stocks)
+        ? shop.stocks
+        : Array.isArray(shop.items)
+          ? shop.items
+          : [];
+    for (const row of items) {
+      if (!row || typeof row !== 'object') continue;
+      const id = Number(row.id ?? row.item_id ?? 0);
+      const price = Number(row.price ?? row.cost ?? 0);
+      const stock = Number(row.in_stock ?? row.amount ?? row.quantity ?? row.stock ?? 0);
+      if (!Number.isInteger(id) || id <= 0 || !Number.isFinite(price) || price <= 0) continue;
+      const cleanStock = Number.isFinite(stock) && stock > 0 ? Math.floor(stock) : 0;
+      const cleanPrice = Math.round(price);
+      const existing = result[id];
+      if (!existing) result[id] = { price: cleanPrice, inStock: cleanStock, shopName };
+      else if (cleanStock > 0 && (existing.inStock <= 0 || cleanPrice < existing.price)) {
+        result[id] = { price: cleanPrice, inStock: cleanStock + Math.max(0, existing.inStock), shopName };
+      } else if (cleanStock > 0) existing.inStock += cleanStock;
+    }
+  }
+  return result;
 }

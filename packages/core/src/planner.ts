@@ -1348,6 +1348,7 @@ export function generateTravelPlan(
       respectCityBuyCap,
       cityLeft,
       options.marketListingsByItem,
+      options.cityShopLiveStock,
     );
   };
 

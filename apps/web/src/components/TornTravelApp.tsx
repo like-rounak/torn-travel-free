@@ -8,7 +8,7 @@ import {
   DEFAULT_PLANNER_SETTINGS,
   decodeSettingsCode,
   encodeSettingsCode,
-  isUniqueOutboundEquip,
+  type CityShopLiveStock,
   type CurrentTravelState,
   type DemandDowHourProfile,
   type DemandHourProfileMap,
@@ -35,6 +35,7 @@ import {
 import {
   TORN_KEY_STORAGE_KEY,
   TornApiError,
+  fetchCityShopsLiveClient,
   fetchItemMarketListingsClient,
   fetchTornUserSnapshotClient,
 } from '@/lib/torn-client';
@@ -61,7 +62,9 @@ const BETA_STORAGE_KEY = 'torntravel.beta.v1';
 const FEED_CACHE_KEY = 'torntravel.feedCache.v3';
 const FEED_ETAG_KEY = 'torntravel.feedEtag.v3';
 const AUTO_POLL_MS = 60_000;
+const CITY_SHOPS_TTL_MS = 60_000;
 const EQUIP_LISTINGS_TTL_MS = 180_000;
+const RETURN_REFRESH_DEBOUNCE_MS = 10_000;
 const EQUIP_LISTINGS_MAX_ITEMS = 12;
 const STALE_DATA_MS = 5 * 60_000;
 
@@ -122,10 +125,14 @@ export function TornTravelApp({
   const [connecting, setConnecting] = useState(false);
   const [toast, setToast] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [marketListingsByItem, setMarketListingsByItem] = useState<Record<number, MarketListing[]>>({});
+  const [cityShopLiveStock, setCityShopLiveStock] = useState<CityShopLiveStock | undefined>(undefined);
 
   const lastFetchRef = useRef<number>(Date.parse(initialFetchedAtIso));
   const feedEtagRef = useRef<string | null>(null);
+  const cityShopsFetchedAtRef = useRef<number>(0);
   const listingsFetchedAtRef = useRef<number>(0);
+  const pendingOutboundRefreshRef = useRef<boolean>(false);
+  const lastReturnRefreshRef = useRef<number>(0);
   const profileAutoAppliedRef = useRef<boolean>(false);
   const hasSavedSettingsRef = useRef<boolean>(false);
   const prevTravelStatusRef = useRef<UserTravelStatus['currentTravel']['status'] | null>(null);
@@ -435,7 +442,10 @@ export function TornTravelApp({
     prevTravelStatusRef.current = null;
     profileAutoAppliedRef.current = false;
     listingsFetchedAtRef.current = 0;
+    cityShopsFetchedAtRef.current = 0;
+    pendingOutboundRefreshRef.current = false;
     setMarketListingsByItem({});
+    setCityShopLiveStock(undefined);
     setShowKeyModal(false);
     trackEvent('key_removed');
     showToast('ok', 'API key removed from this browser.');
@@ -491,26 +501,54 @@ export function TornTravelApp({
 
   const connected = Boolean(apiKey && user);
 
-  // Polite, strictly gated live listing poll for unique outbound weapons/armor:
+  // Polite, strictly gated live City Shop + Item Market listing poll:
   // ONLY runs when BETA is ON, user has an API key, user is in Torn (never flying/abroad/returning),
-  // and the browser tab is active/visible. Max 12 candidate items every 3 minutes.
+  // and the browser tab is active/visible. Also refreshes immediately when returning from a Torn redirect link.
   useEffect(() => {
     const inTorn = user?.currentTravel.status === 'in_torn';
     if (!betaEnabled || !connected || !apiKey || !inTorn || pollPausedRef.current) return;
 
     const controller = new AbortController();
     let cancelled = false;
+    const cityOnly = settings.outboundCityOnly ?? true;
+    const includeWeapons = settings.outboundIncludeWeapons ?? false;
 
-    const pollListings = async () => {
-      if (cancelled || document.visibilityState !== 'visible') return;
-      if (pollPausedRef.current || Date.now() < pollBackoffUntilRef.current) return;
-      if (Date.now() - listingsFetchedAtRef.current < EQUIP_LISTINGS_TTL_MS) return;
+    const pollCityShops = async (force = false) => {
+      if (cancelled || document.visibilityState !== 'visible') return false;
+      if (pollPausedRef.current || Date.now() < pollBackoffUntilRef.current) return false;
+      if (!force && Date.now() - cityShopsFetchedAtRef.current < CITY_SHOPS_TTL_MS) return false;
+      cityShopsFetchedAtRef.current = Date.now();
+      try {
+        const stockMap = await fetchCityShopsLiveClient(apiKey, controller.signal);
+        if (!cancelled) {
+          setCityShopLiveStock(stockMap);
+          return true;
+        }
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return false;
+        if (err instanceof TornApiError) {
+          if (err.fatalKey) {
+            pollPausedRef.current = true;
+            setPollPausedMsg(`${err.message} — polling paused. Click API key to update.`);
+          } else if (err.rateLimited) {
+            pollBackoffUntilRef.current = Date.now() + 120_000;
+          }
+        }
+      }
+      return false;
+    };
+
+    const pollListings = async (force = false) => {
+      if (cityOnly) return false;
+      if (cancelled || document.visibilityState !== 'visible') return false;
+      if (pollPausedRef.current || Date.now() < pollBackoffUntilRef.current) return false;
+      if (!force && Date.now() - listingsFetchedAtRef.current < EQUIP_LISTINGS_TTL_MS) return false;
 
       const blacklistedOut = new Set<number>(settings.blacklistedOutboundItemIds ?? []);
       const disabledIds = new Set<number>(settings.disabledItemIds);
       const bestMargin = new Map<number, number>();
       for (const f of foreignCatalog) {
-        if (!isUniqueOutboundEquip(f)) continue;
+        if (!includeWeapons && f.shop_name === 'Arms Dealer') continue;
         if (!settings.enabledCategories[f.category]) continue;
         if (blacklistedOut.has(f.item_id) || disabledIds.has(f.item_id)) continue;
         const sell = f.is_black_market && f.live_cost && f.live_cost > 0 ? f.live_cost : f.static_sell_price;
@@ -528,7 +566,7 @@ export function TornTravelApp({
         .slice(0, EQUIP_LISTINGS_MAX_ITEMS)
         .map(([id]) => id);
 
-      if (targets.length === 0) return;
+      if (targets.length === 0) return false;
       listingsFetchedAtRef.current = Date.now();
       const updates: Record<number, MarketListing[]> = {};
 
@@ -538,16 +576,16 @@ export function TornTravelApp({
           updates[itemId] = await fetchItemMarketListingsClient(apiKey, itemId, controller.signal);
           await new Promise((resolve) => setTimeout(resolve, 150));
         } catch (err) {
-          if (err instanceof DOMException && err.name === 'AbortError') return;
+          if (err instanceof DOMException && err.name === 'AbortError') return false;
           if (err instanceof TornApiError) {
             if (err.fatalKey) {
               pollPausedRef.current = true;
               setPollPausedMsg(`${err.message} — polling paused. Click API key to update.`);
-              return;
+              return false;
             }
             if (err.rateLimited) {
               pollBackoffUntilRef.current = Date.now() + 120_000;
-              return;
+              return false;
             }
           }
           break;
@@ -556,20 +594,43 @@ export function TornTravelApp({
 
       if (!cancelled && Object.keys(updates).length > 0) {
         setMarketListingsByItem((prev) => ({ ...prev, ...updates }));
+        return true;
+      }
+      return false;
+    };
+
+    const runCycle = async (forceReturn = false) => {
+      const [cityOk, mktOk] = await Promise.all([pollCityShops(forceReturn), pollListings(forceReturn)]);
+      if (forceReturn && !cancelled && (cityOk || mktOk)) {
+        showToast('ok', 'Live Torn stock & prices refreshed.');
       }
     };
 
-    void pollListings();
-    const onVisible = () => {
-      if (document.visibilityState === 'visible') void pollListings();
+    void runCycle(false);
+    const onReturn = () => {
+      if (document.visibilityState !== 'visible') return;
+      const shouldForce =
+        pendingOutboundRefreshRef.current &&
+        Date.now() - lastReturnRefreshRef.current >= RETURN_REFRESH_DEBOUNCE_MS;
+      if (shouldForce) {
+        pendingOutboundRefreshRef.current = false;
+        lastReturnRefreshRef.current = Date.now();
+        void refreshTornProfile(apiKey);
+        void fetchMarket();
+        void runCycle(true);
+      } else {
+        void runCycle(false);
+      }
     };
-    const interval = setInterval(onVisible, EQUIP_LISTINGS_TTL_MS);
-    document.addEventListener('visibilitychange', onVisible);
+    const interval = setInterval(() => void runCycle(false), CITY_SHOPS_TTL_MS);
+    document.addEventListener('visibilitychange', onReturn);
+    window.addEventListener('focus', onReturn);
     return () => {
       cancelled = true;
       controller.abort();
       clearInterval(interval);
-      document.removeEventListener('visibilitychange', onVisible);
+      document.removeEventListener('visibilitychange', onReturn);
+      window.removeEventListener('focus', onReturn);
     };
   }, [
     betaEnabled,
@@ -577,9 +638,14 @@ export function TornTravelApp({
     apiKey,
     user?.currentTravel.status,
     foreignCatalog,
+    settings.outboundCityOnly,
+    settings.outboundIncludeWeapons,
     settings.enabledCategories,
     settings.blacklistedOutboundItemIds,
     settings.disabledItemIds,
+    refreshTornProfile,
+    fetchMarket,
+    showToast,
   ]);
 
   const effectiveCurrentTravel = useMemo<CurrentTravelState | null>(() => {
@@ -629,6 +695,8 @@ export function TornTravelApp({
             carriedBagItems: connected ? user?.bagItems : undefined,
             marketListingsByItem:
               connected && user?.currentTravel.status === 'in_torn' ? marketListingsByItem : undefined,
+            cityShopLiveStock:
+              connected && user?.currentTravel.status === 'in_torn' ? cityShopLiveStock : undefined,
           }
         : {}),
     }),
@@ -646,6 +714,7 @@ export function TornTravelApp({
       outboundBuySource,
       respectCityBuyCap,
       marketListingsByItem,
+      cityShopLiveStock,
     ],
   );
 
@@ -867,6 +936,9 @@ export function TornTravelApp({
           onLiquidityFilterChange={setLiquidityFilter}
           onSelectTrip={setSelectedTrip}
           onOutboundSourceChange={setOutboundBuySource}
+          onOutboundLinkClick={() => {
+            pendingOutboundRefreshRef.current = true;
+          }}
           onToggleCityCap={() => setRespectCityBuyCap((v) => !v)}
           onToggleOption={updateSettings}
           onBlacklist={handleBlacklist}

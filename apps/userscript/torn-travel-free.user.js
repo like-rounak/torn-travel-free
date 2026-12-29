@@ -240,6 +240,8 @@
     cashOnHand: null,
     maxCashPerTrip: null,
     maxCarryFlightCash: null,
+    outboundCityOnly: true,
+    outboundIncludeWeapons: false,
     blacklistedItemIds: [],
     blacklistedOutboundItemIds: [],
     priceOverrides: {}
@@ -792,7 +794,10 @@
           totalCost,
           totalRevenue,
           profit: lineProfit,
-          ...c.isUniqueEquip ? { isUniqueEquip: true, listingVerified: c.listingVerified } : {},
+          ...c.isUniqueEquip ? { isUniqueEquip: true } : {},
+          ...c.listingVerified !== void 0 ? { listingVerified: c.listingVerified } : {},
+          ...c.cityStockVerified !== void 0 ? { cityStockVerified: c.cityStockVerified } : {},
+          ...c.cityInStock !== void 0 ? { cityInStock: c.cityInStock } : {},
           ...pickedPrices ? { unitPrices: pickedPrices } : {}
         });
         profit += lineProfit;
@@ -829,11 +834,14 @@
   function buildOutboundByCountry(foreignCatalog, settings) {
     const blacklisted = new Set(settings.blacklistedOutboundItemIds ?? []);
     const disabledIds = new Set(settings.disabledItemIds);
+    const includeWeapons = settings.outboundIncludeWeapons ?? false;
     const map = /* @__PURE__ */ new Map();
     for (const f of foreignCatalog) {
       if (NON_PACKABLE_ITEM_IDS.has(f.item_id))
         continue;
       if (blacklisted.has(f.item_id) || disabledIds.has(f.item_id))
+        continue;
+      if (!includeWeapons && f.shop_name === "Arms Dealer")
         continue;
       if (!settings.enabledCategories[f.category])
         continue;
@@ -846,7 +854,23 @@
     return map;
   }
   __name(buildOutboundByCountry, "buildOutboundByCountry");
-  function solveCountryOutbound(rawOut, settings, outboundBuySource, cashBudget, respectCityBuyCap, cityBuyRemaining = MAX_CITY_SHOP_BUY_PER_DAY, marketListingsByItem) {
+  function solveCountryOutbound(rawOut, settings, outboundBuySource, cashBudget, respectCityBuyCap, cityBuyRemaining = MAX_CITY_SHOP_BUY_PER_DAY, marketListingsByItem, cityShopLiveStock) {
+    const cityOnly = settings.outboundCityOnly ?? true;
+    const effectiveSource = cityOnly ? "city_buy" : outboundBuySource;
+    if (cityOnly && !cityShopLiveStock) {
+      const hasStaticCity = rawOut.some((e) => typeof e.city_buy_price === "number" && e.city_buy_price > 0);
+      if (!hasStaticCity) {
+        return {
+          items: [],
+          totalQty: 0,
+          totalCost: 0,
+          totalRevenue: 0,
+          profit: 0,
+          cityQtyUsed: 0,
+          noOutboundReason: "Connect an API key (Public) to check live City Shop stock"
+        };
+      }
+    }
     const candidates = [];
     for (const entry of rawOut) {
       const hasLiveBm = entry.is_black_market && typeof entry.live_cost === "number" && entry.live_cost > 0;
@@ -854,38 +878,92 @@
       if (sellPrice <= 0)
         continue;
       const isUnique = isUniqueOutboundEquip(entry);
-      const liveListings = isUnique ? marketListingsByItem?.[entry.item_id] : void 0;
-      if (isUnique && liveListings !== void 0 && outboundBuySource !== "city_buy") {
-        const cityProfitable = typeof entry.city_buy_price === "number" && entry.city_buy_price > 0 && entry.city_buy_price < sellPrice && outboundBuySource === "best_bulk";
+      const liveCity = cityShopLiveStock ? cityShopLiveStock[entry.item_id] : void 0;
+      const cityPrice = cityShopLiveStock !== void 0 ? liveCity && liveCity.inStock > 0 && liveCity.price > 0 ? Math.round(liveCity.price) : null : typeof entry.city_buy_price === "number" && entry.city_buy_price > 0 ? Math.round(entry.city_buy_price) : null;
+      const cityMaxQty = cityShopLiveStock !== void 0 ? liveCity && liveCity.inStock > 0 ? Math.min(liveCity.inStock, MAX_FOREIGN_SELL_PER_ITEM) : 0 : MAX_FOREIGN_SELL_PER_ITEM;
+      const cityCapLimit = respectCityBuyCap ? Math.max(0, Math.min(cityBuyRemaining, MAX_CITY_SHOP_BUY_PER_DAY)) : MAX_FOREIGN_SELL_PER_ITEM;
+      const effectiveCityQty = Math.min(cityMaxQty, cityCapLimit);
+      const cityIsProfitable = cityPrice !== null && cityPrice < sellPrice && effectiveCityQty > 0;
+      if (effectiveSource === "city_buy") {
+        if (!cityIsProfitable || cityPrice === null)
+          continue;
+        candidates.push({
+          entry,
+          buySource: "city_buy",
+          buyPrice: cityPrice,
+          sellPrice,
+          priceIsLive: hasLiveBm,
+          unitProfit: sellPrice - cityPrice,
+          maxQty: effectiveCityQty,
+          isUniqueEquip: isUnique,
+          cityStockVerified: cityShopLiveStock !== void 0,
+          ...liveCity ? { cityInStock: liveCity.inStock } : {}
+        });
+        continue;
+      }
+      const liveListings = marketListingsByItem?.[entry.item_id];
+      if (liveListings !== void 0 && (effectiveSource === "best_bulk" || effectiveSource === "market_price" || effectiveSource === "lowest_price")) {
         const unitPrices = expandProfitableUnitPrices(liveListings, sellPrice, MAX_FOREIGN_SELL_PER_ITEM);
-        if (unitPrices.length > 0 && (!cityProfitable || unitPrices[0] <= entry.city_buy_price)) {
+        const bestLivePrice = unitPrices[0];
+        if (unitPrices.length > 0 && (!cityIsProfitable || bestLivePrice <= cityPrice)) {
           candidates.push({
             entry,
             buySource: "market_price",
-            buyPrice: unitPrices[0],
+            buyPrice: bestLivePrice,
             sellPrice,
             priceIsLive: hasLiveBm,
-            unitProfit: sellPrice - unitPrices[0],
+            unitProfit: sellPrice - bestLivePrice,
             maxQty: unitPrices.length,
-            isUniqueEquip: true,
+            isUniqueEquip: isUnique,
             listingVerified: true,
             unitPrices
           });
           continue;
         }
-        if (!cityProfitable) {
+        if (effectiveSource === "best_bulk" && cityIsProfitable && cityPrice !== null) {
+          candidates.push({
+            entry,
+            buySource: "city_buy",
+            buyPrice: cityPrice,
+            sellPrice,
+            priceIsLive: hasLiveBm,
+            unitProfit: sellPrice - cityPrice,
+            maxQty: effectiveCityQty,
+            isUniqueEquip: isUnique,
+            cityStockVerified: cityShopLiveStock !== void 0,
+            ...liveCity ? { cityInStock: liveCity.inStock } : {}
+          });
           continue;
         }
+        continue;
       }
-      const buy = resolveDomesticBuy(entry, outboundBuySource, respectCityBuyCap);
+      const resolvedEntry = cityShopLiveStock !== void 0 ? { ...entry, city_buy_price: cityPrice } : entry;
+      const buy = resolveDomesticBuy(resolvedEntry, effectiveSource, respectCityBuyCap);
       if (!buy)
         continue;
       const unitProfit = sellPrice - buy.buyPrice;
       if (unitProfit <= 0)
         continue;
-      const cityCap = buy.buySource === "city_buy" && respectCityBuyCap ? Math.max(0, cityBuyRemaining) : MAX_FOREIGN_SELL_PER_ITEM;
-      const uniqueCap = isUnique && buy.buySource !== "city_buy" ? 1 : MAX_FOREIGN_SELL_PER_ITEM;
-      const maxQty = Math.min(MAX_FOREIGN_SELL_PER_ITEM, buy.capQty, cityCap, uniqueCap);
+      if (buy.buySource === "city_buy") {
+        if (effectiveCityQty <= 0)
+          continue;
+        candidates.push({
+          entry,
+          buySource: "city_buy",
+          buyPrice: buy.buyPrice,
+          sellPrice,
+          priceIsLive: hasLiveBm,
+          unitProfit,
+          maxQty: effectiveCityQty,
+          isUniqueEquip: isUnique,
+          cityStockVerified: cityShopLiveStock !== void 0,
+          ...liveCity ? { cityInStock: liveCity.inStock } : {}
+        });
+        continue;
+      }
+      const isMarketSource = buy.buySource === "market_price" || buy.buySource === "lowest_price";
+      const safeCap = isMarketSource ? 1 : isUnique ? 1 : MAX_FOREIGN_SELL_PER_ITEM;
+      const maxQty = Math.min(MAX_FOREIGN_SELL_PER_ITEM, buy.capQty, safeCap);
       if (maxQty <= 0)
         continue;
       candidates.push({
@@ -896,8 +974,8 @@
         priceIsLive: hasLiveBm,
         unitProfit,
         maxQty,
-        isUniqueEquip: isUnique && buy.buySource !== "city_buy",
-        listingVerified: false
+        isUniqueEquip: isUnique,
+        ...isMarketSource || isUnique ? { listingVerified: false } : {}
       });
     }
     if (candidates.length === 0) {
@@ -908,7 +986,7 @@
         totalRevenue: 0,
         profit: 0,
         cityQtyUsed: 0,
-        noOutboundReason: "Fly empty \u2014 no profitable outbound sales"
+        noOutboundReason: cityOnly && cityShopLiveStock ? "No profitable City Shop items in stock right now" : "Fly empty \u2014 no profitable outbound sales"
       };
     }
     const items = solveOutboundBag(candidates, settings.capacity, settings.companySpecial, cashBudget !== null ? Math.max(0, cashBudget) : null, respectCityBuyCap, cityBuyRemaining);
@@ -1832,7 +1910,7 @@
     const solveOutboundIfEnabled = /* @__PURE__ */ __name((cc, cashBudget, tripBct, cityLeft) => {
       if (!outboundByCountry)
         return null;
-      return solveCountryOutbound(outboundByCountry.get(cc) ?? [], settings, outboundBuySource, cashBudget !== null ? Math.max(0, cashBudget - tripBct) : null, respectCityBuyCap, cityLeft, options.marketListingsByItem);
+      return solveCountryOutbound(outboundByCountry.get(cc) ?? [], settings, outboundBuySource, cashBudget !== null ? Math.max(0, cashBudget - tripBct) : null, respectCityBuyCap, cityLeft, options.marketListingsByItem, options.cityShopLiveStock);
     }, "solveOutboundIfEnabled");
     const minNullable = /* @__PURE__ */ __name((a, b) => a === null ? b : b === null ? a : Math.min(a, b), "minNullable");
     const flyCashCap = settings.maxCarryFlightCash ?? null;
@@ -2841,6 +2919,8 @@
         case "rehabTrip":
         case "showStockPrediction":
         case "showAlternativeItem":
+        case "outboundCityOnly":
+        case "outboundIncludeWeapons":
           if (typeof val === "boolean")
             out[k] = val;
           break;
@@ -3423,6 +3503,40 @@
     return listings;
   }
   __name(fetchItemMarketListings, "fetchItemMarketListings");
+  async function fetchCityShopsLive(apiKey) {
+    const clean = apiKey.trim();
+    if (!clean) return {};
+    const data = await httpGetJson(
+      `${EXTERNAL_APIS.TORN_API_V2}/torn/cityshops?key=${encodeURIComponent(clean)}`
+    );
+    if (data.error) {
+      throw new TornApiError(data.error.error || `Torn API Error #${data.error.code}`, data.error.code);
+    }
+    const container = data.cityshops ?? data.shops;
+    const shopList = Array.isArray(container) ? container : container && typeof container === "object" ? Object.values(container) : [];
+    const result = {};
+    for (const shop of shopList) {
+      if (!shop || typeof shop !== "object") continue;
+      const shopName = typeof shop.name === "string" && shop.name.trim() ? shop.name.trim() : "City Shop";
+      const items = Array.isArray(shop.inventory) ? shop.inventory : Array.isArray(shop.stocks) ? shop.stocks : Array.isArray(shop.items) ? shop.items : [];
+      for (const row of items) {
+        if (!row || typeof row !== "object") continue;
+        const id = Number(row.id ?? row.item_id ?? 0);
+        const price = Number(row.price ?? row.cost ?? 0);
+        const stock = Number(row.in_stock ?? row.amount ?? row.quantity ?? row.stock ?? 0);
+        if (!Number.isInteger(id) || id <= 0 || !Number.isFinite(price) || price <= 0) continue;
+        const cleanStock = Number.isFinite(stock) && stock > 0 ? Math.floor(stock) : 0;
+        const cleanPrice = Math.round(price);
+        const existing = result[id];
+        if (!existing) result[id] = { price: cleanPrice, inStock: cleanStock, shopName };
+        else if (cleanStock > 0 && (existing.inStock <= 0 || cleanPrice < existing.price)) {
+          result[id] = { price: cleanPrice, inStock: cleanStock + Math.max(0, existing.inStock), shopName };
+        } else if (cleanStock > 0) existing.inStock += cleanStock;
+      }
+    }
+    return result;
+  }
+  __name(fetchCityShopsLive, "fetchCityShopsLive");
 
   // src/ui/hud.ts
   var STYLES = `
@@ -3865,7 +3979,12 @@
           }
           card.appendChild(box);
         }
-        if (state.betaMode && first.outboundItems && first.outboundItems.length > 0) {
+        if (state.betaMode && (!first.outboundItems || first.outboundItems.length === 0) && first.noOutboundReason) {
+          card.appendChild(el("div", "ttf-hr"));
+          const reasonEl = el("div", "ttf-muted", `Out: ${first.noOutboundReason}`);
+          reasonEl.style.fontSize = "10px";
+          card.appendChild(reasonEl);
+        } else if (state.betaMode && first.outboundItems && first.outboundItems.length > 0) {
           card.appendChild(el("div", "ttf-hr"));
           const lbl = el("div", "ttf-amber", "Pack outbound (sell)");
           lbl.style.fontSize = "10px";
@@ -3879,8 +3998,14 @@
             a.target = "_blank";
             a.rel = "noreferrer noopener";
             const badges = el("div", "ttf-wrap");
-            if (oi.isUniqueEquip && !oi.listingVerified) badges.appendChild(el("span", "ttf-chip wait", "1\xD7 uniq"));
-            if (oi.listingVerified) badges.appendChild(el("span", "ttf-chip safe", "live mkt"));
+            if (oi.cityStockVerified && oi.cityInStock !== void 0) {
+              badges.appendChild(el("span", "ttf-chip safe", `${oi.cityInStock} in shop`));
+            }
+            if (oi.listingVerified !== void 0) {
+              badges.appendChild(
+                el("span", `ttf-chip ${oi.listingVerified ? "safe" : "wait"}`, oi.listingVerified ? "live mkt" : oi.isUniqueEquip ? "1\xD7 uniq" : "1\xD7 est")
+              );
+            }
             row.append(a, badges);
             const sub = el(
               "div",
@@ -4153,6 +4278,18 @@
         state.settings.respectAbroadStock,
         (v) => this.actions.onUpdateSettings({ respectAbroadStock: v })
       );
+      if (state.betaMode) {
+        addToggle(
+          "Buy in Torn City shops only",
+          state.settings.outboundCityOnly ?? true,
+          (v) => this.actions.onUpdateSettings({ outboundCityOnly: v })
+        );
+        addToggle(
+          "Include weapons & armor (outbound)",
+          state.settings.outboundIncludeWeapons ?? false,
+          (v) => this.actions.onUpdateSettings({ outboundIncludeWeapons: v })
+        );
+      }
       if (state.settings.respectAbroadStock) {
         const floorRow = el("div", "ttf-row");
         floorRow.appendChild(el("span", "ttf-muted", "Min stock on landing"));
@@ -4631,6 +4768,8 @@
     let user = null;
     let plan = null;
     let marketListingsByItem = {};
+    let cityShopLiveStock = void 0;
+    let lastCityShopsPollMs = 0;
     let lastListingPollMs = 0;
     let loading = false;
     let errorMessage = null;
@@ -4689,7 +4828,8 @@
           ...betaMode && marketFeed.foreignCatalog ? {
             foreignCatalog: marketFeed.foreignCatalog,
             carriedBagItems: user?.bagItems,
-            marketListingsByItem
+            marketListingsByItem,
+            cityShopLiveStock
           } : {}
         });
       } else {
@@ -4764,15 +4904,31 @@
         errorMessage = err instanceof Error ? `Market feed error: ${err.message}` : "Could not reach market feed.";
       }
     }, "refreshMarket");
+    const refreshCityShops = /* @__PURE__ */ __name(async (force = false) => {
+      const { key } = getActiveApiKey();
+      if (!betaMode || !key || document.visibilityState !== "visible") return;
+      if (user && user.currentTravel.status !== "in_torn") return;
+      if (Date.now() < rateLimitUntilMs) return;
+      if (!force && Date.now() - lastCityShopsPollMs < MARKET_CACHE_MS) return;
+      lastCityShopsPollMs = Date.now();
+      try {
+        cityShopLiveStock = await fetchCityShopsLive(key);
+      } catch (err) {
+        if (err instanceof TornApiError && err.rateLimited) {
+          rateLimitUntilMs = Date.now() + 12e4;
+        }
+      }
+    }, "refreshCityShops");
     const refreshUniqueMarketListings = /* @__PURE__ */ __name(async () => {
       const { key } = getActiveApiKey();
-      if (!betaMode || !key || !marketFeed?.foreignCatalog || document.visibilityState !== "visible") return;
+      if ((settings.outboundCityOnly ?? true) || !betaMode || !key || !marketFeed?.foreignCatalog || document.visibilityState !== "visible") return;
       if (user && user.currentTravel.status !== "in_torn") return;
       if (Date.now() < rateLimitUntilMs) return;
       if (Date.now() - lastListingPollMs < LISTING_POLL_COOLDOWN_MS) return;
+      const includeWeapons = settings.outboundIncludeWeapons ?? false;
       const uniqueIds = [
         ...new Set(
-          marketFeed.foreignCatalog.filter((fc) => isUniqueOutboundEquip(fc) && !fc.is_black_market).map((fc) => fc.item_id)
+          marketFeed.foreignCatalog.filter((fc) => (includeWeapons || fc.shop_name !== "Arms Dealer") && !fc.is_black_market).filter((fc) => fc.market_price && fc.market_price > 0 && fc.market_price < fc.static_sell_price || fc.lowest_price && fc.lowest_price > 0 && fc.lowest_price < fc.static_sell_price).map((fc) => fc.item_id)
         )
       ].slice(0, MAX_LISTINGS_PER_POLL);
       if (uniqueIds.length === 0) return;
@@ -4825,7 +4981,7 @@
       loading = true;
       computeAndRender();
       await Promise.all([refreshMarket(force), refreshProfile(force)]);
-      await refreshUniqueMarketListings();
+      await Promise.all([refreshCityShops(force), refreshUniqueMarketListings()]);
       loading = false;
       computeAndRender();
     }, "refreshAll");
@@ -4839,7 +4995,7 @@
         betaMode = !betaMode;
         storageSet("beta", betaMode ? "1" : "0");
         computeAndRender();
-        if (betaMode) void refreshUniqueMarketListings().then(computeAndRender);
+        if (betaMode) void Promise.all([refreshCityShops(true), refreshUniqueMarketListings()]).then(computeAndRender);
       }, "onToggleBeta"),
       onToggleBadges: /* @__PURE__ */ __name(() => {
         badgesEnabled = !badgesEnabled;
@@ -4868,6 +5024,7 @@
         storageRemove("apiKey");
         user = null;
         marketListingsByItem = {};
+        cityShopLiveStock = void 0;
         pollPaused = false;
         errorMessage = null;
         computeAndRender();
