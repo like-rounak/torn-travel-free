@@ -11,6 +11,27 @@ export const MAX_FOREIGN_SELL_PER_ITEM = 100;
 export const MAX_CITY_SHOP_BUY_PER_DAY = 100;
 /** Travel 2.0 non-packable items returned by v2/torn/items shops[] (Small/Medium/Large Suitcases). */
 export const NON_PACKABLE_ITEM_IDS = new Set<number>([419, 420, 421]);
+/** Stackable temporary weapons sold by foreign Arms Dealers (uniform stats, safe for bulk buys). */
+export const STACKABLE_TEMP_WEAPON_IDS = new Set<number>([
+  220, // Grenade
+  221, // Stick Grenade
+  222, // Flash Grenade
+  226, // Smoke Grenade
+  229, // Claymore Mine
+  239, // Ninja Star
+  242, // HEG
+  246, // Fireworks
+  256, // Tear Gas
+  257, // Throwing Knife
+]);
+
+/**
+ * Primary/Secondary/Melee weapons and Armor sold by Arms Dealers have unique stats/quality,
+ * so each market listing must be priced and counted individually (never assumed 29x at lowest price).
+ */
+export function isUniqueOutboundEquip(entry: { shop_name: string; item_id: number }): boolean {
+  return entry.shop_name === 'Arms Dealer' && !STACKABLE_TEMP_WEAPON_IDS.has(entry.item_id);
+}
 
 export const COUNTRIES: CountryInfo[] = [
   {

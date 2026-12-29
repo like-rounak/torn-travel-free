@@ -1032,4 +1032,96 @@ describe('outbound blacklist & fly-with-cash slider caps ($0 to ∞)', () => {
     });
     expect(badScheme.profileImageUrl).toBeNull();
   });
+
+  it('caps unique Arms Dealer weapons/armor to 1x without live listings, prices individual listings when verified, and keeps temp weapons stackable', () => {
+    const axe = {
+      country_code: 'mex' as const,
+      country_name: 'Mexico',
+      item_id: 8,
+      item_name: 'Axe',
+      category: 'other' as const,
+      shop_name: 'Arms Dealer',
+      is_black_market: false,
+      shop_buy_price: 4_200,
+      static_sell_price: 3_150,
+      live_cost: null,
+      live_stock: null,
+      market_price: 2_600,
+      bazaar_average: 2_700,
+      lowest_price: 2_500,
+      city_buy_price: null,
+      city_buy_shop_name: null,
+      market_updated_at: null,
+      bazaar_updated_at: null,
+      catalog_updated_at: new Date(NOW).toISOString(),
+    };
+    const grenade = {
+      ...axe,
+      item_id: 220, // Stackable temporary weapon
+      item_name: 'Grenade',
+      static_sell_price: 7_500,
+      market_price: 6_900,
+      bazaar_average: 7_000,
+      lowest_price: 6_800,
+    };
+
+    // 1. Without live listings: Axe capped strictly to 1x (flagged isUniqueEquip + !listingVerified); Grenade stays bulk 29x!
+    const fallback = solveCountryOutbound([axe], { ...DEFAULT_PLANNER_SETTINGS, capacity: 29 }, 'best_bulk', null, true);
+    expect(fallback.items).toHaveLength(1);
+    expect(fallback.items[0].qty).toBe(1);
+    expect(fallback.items[0].isUniqueEquip).toBe(true);
+    expect(fallback.items[0].listingVerified).toBe(false);
+
+    const tempBulk = solveCountryOutbound([grenade], { ...DEFAULT_PLANNER_SETTINGS, capacity: 29 }, 'best_bulk', null, true);
+    expect(tempBulk.items[0].qty).toBe(29);
+    expect(tempBulk.items[0].isUniqueEquip).toBeUndefined();
+
+    // 2. With live Item Market listings: picks ONLY the 2 profitable listings ($2,500 and $2,950), skipping $3,400 (loss)!
+    const verified = solveCountryOutbound(
+      [axe],
+      { ...DEFAULT_PLANNER_SETTINGS, capacity: 29 },
+      'best_bulk',
+      null,
+      true,
+      100,
+      {
+        8: [
+          { price: 2_950, amount: 1 },
+          { price: 3_400, amount: 5 },
+          { price: 2_500, amount: 1 },
+        ],
+      },
+    );
+    expect(verified.items).toHaveLength(1);
+    expect(verified.items[0].qty).toBe(2);
+    expect(verified.items[0].listingVerified).toBe(true);
+    expect(verified.items[0].unitPrices).toEqual([2_500, 2_950]);
+    expect(verified.items[0].totalCost).toBe(5_450);
+    expect(verified.items[0].profit).toBe(2 * 3_150 - 5_450);
+
+    // 3. Respects cash budget per individual unit price ($3,000 buys only the $2,500 Axe, not the $2,950 one)
+    const tightCash = solveCountryOutbound(
+      [axe],
+      { ...DEFAULT_PLANNER_SETTINGS, capacity: 29 },
+      'best_bulk',
+      3_000,
+      true,
+      100,
+      { 8: [{ price: 2_500, amount: 1 }, { price: 2_950, amount: 1 }] },
+    );
+    expect(tightCash.items[0].qty).toBe(1);
+    expect(tightCash.items[0].totalCost).toBe(2_500);
+
+    // 4. Zero profitable live listings -> skips item completely instead of trusting stale average!
+    const noneProfitable = solveCountryOutbound(
+      [axe],
+      { ...DEFAULT_PLANNER_SETTINGS, capacity: 29 },
+      'best_bulk',
+      null,
+      true,
+      100,
+      { 8: [{ price: 3_500, amount: 10 }] },
+    );
+    expect(noneProfitable.items).toHaveLength(0);
+  });
 });
