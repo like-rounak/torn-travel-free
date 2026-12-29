@@ -3,6 +3,8 @@ import {
   COUNTRY_CODES,
   EXTERNAL_APIS,
   classifyItemCategory,
+  computeMarketFingerprint,
+  computeStockFingerprint,
   mergeStockSources,
   normalizeWeav3rPrices,
   resolveCountryCode,
@@ -41,6 +43,21 @@ const TOP_TRADERS_COUNT = 20;
 let stockFailureStreak = 0;
 let telemetryHits: number[] = [];
 const lastAlertSentMs: Record<string, number> = {};
+// Polite 60s caching: skip redundant Supabase RPC writes when upstream feeds haven't changed.
+let lastStockFingerprint: string | null = null;
+let lastMarketFingerprint: string | null = null;
+const etagCache: Record<string, string> = {};
+
+async function fetchJsonWithEtag<T>(url: string): Promise<{ notModified: boolean; data: T | null; ok: boolean; status: number }> {
+  const headers: Record<string, string> = {};
+  if (etagCache[url]) headers['If-None-Match'] = etagCache[url];
+  const res = await fetchWithTimeout(url, { headers });
+  if (res.status === 304) return { notModified: true, data: null, ok: true, status: 304 };
+  if (!res.ok) return { notModified: false, data: null, ok: false, status: res.status };
+  const etag = res.headers.get('ETag');
+  if (etag) etagCache[url] = etag;
+  return { notModified: false, data: (await res.json()) as T, ok: true, status: res.status };
+}
 
 function getSupabaseServerKey(env: Env): string | null {
   return env.SUPABASE_SECRET_KEY || env.SUPABASE_SERVICE_ROLE_KEY || null;
@@ -107,24 +124,28 @@ async function syncForeignStocks(env: Env) {
   const started = Date.now();
   try {
     const [promSettled, yataSettled] = await Promise.allSettled([
-      fetchWithTimeout(EXTERNAL_APIS.PROMBOT_TRAVEL),
-      fetchWithTimeout(EXTERNAL_APIS.YATA_TRAVEL),
+      fetchJsonWithEtag<RawTravelResponse>(EXTERNAL_APIS.PROMBOT_TRAVEL),
+      fetchJsonWithEtag<RawTravelResponse>(EXTERNAL_APIS.YATA_TRAVEL),
     ]);
-    const promData =
-      promSettled.status === 'fulfilled' && promSettled.value.ok
-        ? ((await promSettled.value.json()) as RawTravelResponse)
-        : null;
-    const yataData =
-      yataSettled.status === 'fulfilled' && yataSettled.value.ok
-        ? ((await yataSettled.value.json()) as RawTravelResponse)
-        : null;
+    const promRes = promSettled.status === 'fulfilled' ? promSettled.value : null;
+    const yataRes = yataSettled.status === 'fulfilled' ? yataSettled.value : null;
+    if (promRes?.notModified && yataRes?.notModified) {
+      return { ok: true, skipped: true, reason: 'upstream_304' };
+    }
+    const promData = promRes?.ok ? promRes.data : null;
+    const yataData = yataRes?.ok ? yataRes.data : null;
     if (!promData && !yataData) throw new Error('Both Prombot and YATA travel APIs failed.');
     const merged = mergeStockSources(promData, yataData);
     if (merged.length === 0) throw new Error('Merged stock payload was empty.');
+    const fp = computeStockFingerprint(merged);
+    if (fp === lastStockFingerprint) {
+      return { ok: true, skipped: true, reason: 'unchanged_fingerprint', mergedCount: merged.length };
+    }
     const result = await callSupabaseRpc<Record<string, unknown>>(env, 'ingest_stock_snapshot', {
       p_items: merged,
       p_duration_ms: Date.now() - started,
     });
+    lastStockFingerprint = fp;
     return { ok: true, mergedCount: merged.length, ...result };
   } catch (err) {
     await logPollerError(env, 'stocks', err, Date.now() - started);
@@ -135,14 +156,20 @@ async function syncForeignStocks(env: Env) {
 async function syncMarketPrices(env: Env) {
   const started = Date.now();
   try {
-    const res = await fetchWithTimeout(EXTERNAL_APIS.WEAV3R_MARKET);
-    if (!res.ok) throw new Error(`Weav3r HTTP ${res.status}`);
-    const normalized = normalizeWeav3rPrices((await res.json()) as RawWeav3rResponse);
+    const res = await fetchJsonWithEtag<RawWeav3rResponse>(EXTERNAL_APIS.WEAV3R_MARKET);
+    if (res.notModified) return { ok: true, skipped: true, reason: 'upstream_304' };
+    if (!res.ok || !res.data) throw new Error(`Weav3r HTTP ${res.status}`);
+    const normalized = normalizeWeav3rPrices(res.data);
     if (normalized.length === 0) throw new Error('Weav3r returned zero valid items.');
+    const fp = computeMarketFingerprint(normalized);
+    if (fp === lastMarketFingerprint) {
+      return { ok: true, skipped: true, reason: 'unchanged_fingerprint' };
+    }
     const result = await callSupabaseRpc<Record<string, unknown>>(env, 'upsert_market_prices', {
       p_items: normalized,
       p_duration_ms: Date.now() - started,
     });
+    lastMarketFingerprint = fp;
     return { ok: true, ...result };
   } catch (err) {
     await logPollerError(env, 'market', err, Date.now() - started);
@@ -349,8 +376,8 @@ async function runRetentionPrune(env: Env) {
   const started = Date.now();
   try {
     const result = await callSupabaseRpc<Record<string, unknown>>(env, 'prune_stock_history', {
-      p_raw_days: Number(env.RAW_RETENTION_DAYS ?? 30) || 30,
-      p_max_events: Number(env.MAX_STOCK_EVENTS ?? 1_500_000) || 1_500_000,
+      p_raw_days: Number(env.RAW_RETENTION_DAYS ?? 60) || 60,
+      p_max_events: Number(env.MAX_STOCK_EVENTS ?? 2_500_000) || 2_500_000,
       p_runs_days: Number(env.RUNS_RETENTION_DAYS ?? 3) || 3,
     });
     return { ok: true, ...result };
@@ -578,7 +605,7 @@ async function handleAdminSummary(request: Request, env: Env): Promise<Response>
     }
 
     const sinceDay = new Date(Date.now() - 30 * 86_400_000).toISOString().slice(0, 10);
-    const [dbHealth, analytics, accuracy, restockStats, itemsList] = await Promise.all([
+    const [dbHealth, analytics, accuracy, restockStats, itemsList, shadowScores] = await Promise.all([
       callSupabaseRpc<Record<string, unknown>>(env, 'get_db_health', {}),
       callSupabaseGet<Array<{ day: string; event_name: string; variant: string; hit_count: number }>>(
         env,
@@ -597,12 +624,46 @@ async function handleAdminSummary(request: Request, env: Env): Promise<Response>
         avg_drain_per_min: number;
         confidence: number;
         predicted_next_restock_at: string | null;
+        oos_cooldown_p20_min?: number | null;
+        oos_cooldown_p50_min?: number | null;
+        oos_cooldown_p80_min?: number | null;
+        oos_cooldown_mad_min?: number | null;
+        oos_samples?: number;
+        peak_p90_qty?: number | null;
+        restock_qty_censored?: boolean;
+        model_mae_min?: number | null;
+        interval_mae_min?: number | null;
+        prombot_mae_min?: number | null;
+        prombot_blend_weight?: number;
       }>>(
         env,
-        'stock_restock_stats?order=cycle_samples.desc,restock_samples.desc&limit=500',
+        'stock_restock_stats?order=oos_samples.desc,cycle_samples.desc&limit=500',
       ),
       callSupabaseGet<Array<{ id: number; name: string }>>(env, 'items?select=id,name&limit=1000'),
+      callSupabaseGet<Array<{
+        v2_err_min: number | null;
+        v1_err_min: number | null;
+        prombot_err_min: number | null;
+      }>>(
+        env,
+        `prediction_shadow_scores?select=v2_err_min,v1_err_min,prombot_err_min&recorded_at=gte.${new Date(Date.now() - 14 * 86_400_000).toISOString()}&limit=2000`,
+      ).catch(() => []),
     ]);
+
+    const aggErr = (vals: Array<number | null>) => {
+      const clean = vals.filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+      if (clean.length === 0) return { count: 0, maeMin: null, hit5mPct: null, hit10mPct: null };
+      const maeMin = Math.round((clean.reduce((a, b) => a + b, 0) / clean.length) * 100) / 100;
+      const hit5mPct = Math.round((clean.filter((v) => v <= 5).length / clean.length) * 100);
+      const hit10mPct = Math.round((clean.filter((v) => v <= 10).length / clean.length) * 100);
+      return { count: clean.length, maeMin, hit5mPct, hit10mPct };
+    };
+    const safeShadowScores = Array.isArray(shadowScores) ? shadowScores : [];
+    const shadowLeaderboard = {
+      semiMarkovV2: aggErr(safeShadowScores.map((s) => s.v2_err_min)),
+      legacyIntervalV1: aggErr(safeShadowScores.map((s) => s.v1_err_min)),
+      prombot: aggErr(safeShadowScores.map((s) => s.prombot_err_min)),
+    };
 
     const nameMap = new Map(itemsList.map((i) => [i.id, i.name]));
     const velocity = restockStats.map((rs) => {
@@ -627,6 +688,7 @@ async function handleAdminSummary(request: Request, env: Env): Promise<Response>
         dbHealth,
         analytics,
         accuracy,
+        shadowLeaderboard,
         velocity,
       },
       { headers: { ...adminCorsHeaders(origin), 'Cache-Control': 'no-store' } },
@@ -714,8 +776,8 @@ export default {
         configured: Boolean(env.SUPABASE_URL && activeKey),
         keyFormat: activeKey ? (activeKey.startsWith('sb_') ? 'sb_secret' : 'legacy_jwt') : 'missing',
         retention: {
-          rawDays: Number(env.RAW_RETENTION_DAYS ?? 30),
-          maxEvents: Number(env.MAX_STOCK_EVENTS ?? 1_500_000),
+          rawDays: Number(env.RAW_RETENTION_DAYS ?? 60),
+          maxEvents: Number(env.MAX_STOCK_EVENTS ?? 2_500_000),
           runsDays: Number(env.RUNS_RETENTION_DAYS ?? 3),
         },
         pricing: {

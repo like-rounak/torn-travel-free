@@ -5,6 +5,8 @@ import {
   EXTERNAL_APIS,
   mergeStockSources,
   normalizeWeav3rPrices,
+  type CountryCode,
+  type DemandHourProfileMap,
   type ForeignSellCatalogItem,
   type RawTravelResponse,
   type RawWeav3rResponse,
@@ -15,6 +17,7 @@ import { getSupabasePublicServer } from './supabase-server';
 export interface MarketFeedResult {
   items: TravelMarketItem[];
   foreignCatalog: ForeignSellCatalogItem[];
+  demandHourProfile?: DemandHourProfileMap | null;
   bctPrice: number;
   source: 'supabase' | 'live-fallback';
   fetchedAtIso: string;
@@ -130,7 +133,7 @@ async function loadMarketFeedUncached(): Promise<MarketFeedResult> {
     return fetchLiveFallback('Using direct live feeds (Supabase env not configured).');
   }
 
-  const [marketRes, bctRes, foreignRes] = await Promise.all([
+  const [marketRes, bctRes, foreignRes, profileRes] = await Promise.all([
     client.from('v_travel_market').select('*').order('country_sort_order', { ascending: true }),
     client
       .from('market_prices')
@@ -138,7 +141,26 @@ async function loadMarketFeedUncached(): Promise<MarketFeedResult> {
       .eq('item_id', BCT_ITEM_ID)
       .maybeSingle(),
     client.from('v_foreign_sell_catalog').select('*'),
+    client.from('demand_hour_profile').select('scope, scope_key, utc_hour, drain_multiplier'),
   ]);
+
+  let demandHourProfile: DemandHourProfileMap | null = null;
+  if (!profileRes.error && Array.isArray(profileRes.data) && profileRes.data.length > 0) {
+    const globalArr = new Array<number>(24).fill(1);
+    const byCountry: Partial<Record<CountryCode, number[]>> = {};
+    for (const row of profileRes.data) {
+      const h = Number(row.utc_hour);
+      const m = Number(row.drain_multiplier);
+      if (!Number.isInteger(h) || h < 0 || h > 23 || !Number.isFinite(m) || m <= 0) continue;
+      if (row.scope === 'global') globalArr[h] = m;
+      else if (row.scope === 'country' && typeof row.scope_key === 'string') {
+        const cc = row.scope_key as CountryCode;
+        if (!byCountry[cc]) byCountry[cc] = new Array<number>(24).fill(1);
+        byCountry[cc]![h] = m;
+      }
+    }
+    demandHourProfile = { global: globalArr, byCountry };
+  }
 
   if (marketRes.error || !marketRes.data || marketRes.data.length === 0) {
     return fetchLiveFallback(
@@ -177,7 +199,43 @@ async function loadMarketFeedUncached(): Promise<MarketFeedResult> {
           : null,
       cycle_samples: Number(row.cycle_samples ?? 0),
       confidence: Number(row.confidence ?? 0),
+      oos_cooldown_p20_min:
+        row.oos_cooldown_p20_min !== null && row.oos_cooldown_p20_min !== undefined
+          ? Number(row.oos_cooldown_p20_min)
+          : null,
+      oos_cooldown_p50_min:
+        row.oos_cooldown_p50_min !== null && row.oos_cooldown_p50_min !== undefined
+          ? Number(row.oos_cooldown_p50_min)
+          : null,
+      oos_cooldown_p80_min:
+        row.oos_cooldown_p80_min !== null && row.oos_cooldown_p80_min !== undefined
+          ? Number(row.oos_cooldown_p80_min)
+          : null,
+      oos_cooldown_mad_min:
+        row.oos_cooldown_mad_min !== null && row.oos_cooldown_mad_min !== undefined
+          ? Number(row.oos_cooldown_mad_min)
+          : null,
+      oos_samples: Number(row.oos_samples ?? 0),
+      peak_p90_qty:
+        row.peak_p90_qty !== null && row.peak_p90_qty !== undefined
+          ? Number(row.peak_p90_qty)
+          : null,
+      restock_qty_censored: Boolean(row.restock_qty_censored),
+      model_mae_min:
+        row.model_mae_min !== null && row.model_mae_min !== undefined
+          ? Number(row.model_mae_min)
+          : null,
+      interval_mae_min:
+        row.interval_mae_min !== null && row.interval_mae_min !== undefined
+          ? Number(row.interval_mae_min)
+          : null,
+      prombot_mae_min:
+        row.prombot_mae_min !== null && row.prombot_mae_min !== undefined
+          ? Number(row.prombot_mae_min)
+          : null,
+      prombot_blend_weight: Number(row.prombot_blend_weight ?? 0),
     })) as TravelMarketItem[],
+    demandHourProfile,
     foreignCatalog: (foreignRes.data ?? []).map((row) => ({
       ...row,
       shop_buy_price: row.shop_buy_price !== null ? Number(row.shop_buy_price) : null,

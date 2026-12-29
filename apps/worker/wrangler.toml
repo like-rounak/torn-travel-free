@@ -10,12 +10,14 @@ enabled = true
 
 [triggers]
 # Runs every minute:
-# - Every 1 min: Prombot + YATA merged stock ingest (DB-deduplicated!)
-# - Every 15 min: Weav3r market prices upsert
-# - Daily 03:27 UTC: Backup retention prune (in addition to pg_cron)
+# - Every 1 min: Prombot + YATA merged stock ingest (ETag/304 + fingerprint deduped)
+# - Every 10 min: Weav3r market & bazaar prices upsert
+# - Every 30 min: FlightClub & Torn Exchange prices upsert
+# - Daily 00:15 UTC: Torn city shop & foreign shop catalog sync
+# - Daily 03:27 UTC: Backup retention prune (60d / 2.5M rows, alongside pg_cron)
 crons = ["* * * * *"]
 
 [vars]
-RAW_RETENTION_DAYS = "30"
-MAX_STOCK_EVENTS = "1500000"
+RAW_RETENTION_DAYS = "60"
+MAX_STOCK_EVENTS = "2500000"
 RUNS_RETENTION_DAYS = "3"

@@ -316,6 +316,20 @@ function PredictionTimeline({
                     ~{trip.predictedStockOnLanding !== null && trip.predictedStockOnLanding !== undefined
                       ? trip.predictedStockOnLanding.toLocaleString()
                       : '?'}
+                    {!trip.isLiveSnapshot && trip.stockProbability !== undefined && (
+                      <span
+                        className={`ml-1 text-[10px] ${
+                          trip.stockProbability >= 0.75
+                            ? 'text-[#4ade80]'
+                            : trip.stockProbability >= 0.5
+                              ? 'text-[#fbbf24]'
+                              : 'text-[#f87171]'
+                        }`}
+                        title={`${trip.predictionModel ?? 'semi_markov'} · ±3% flight variance${trip.oosCooldownP50Min ? ` · OOS p20/p50/p80: ${trip.oosCooldownP20Min}/${trip.oosCooldownP50Min}/${trip.oosCooldownP80Min}m` : ''}${trip.peakP90Qty ? ` · peak ~${trip.peakP90Qty.toLocaleString()}` : ''}`}
+                      >
+                        {Math.round(trip.stockProbability * 100)}%
+                      </span>
+                    )}
                   </div>
                 </div>
 
@@ -666,6 +680,20 @@ export const TravelPlanView = memo(function TravelPlanView({
                         Wait {formatDurationShort(trip.waitMinutes!)}
                       </span>
                     )}
+                    {!trip.isLiveSnapshot && trip.stockProbability !== undefined && (
+                      <span
+                        title={`${trip.predictionModel ?? 'semi_markov'} · ±3% flight variance${trip.oosCooldownP50Min ? ` · OOS ${trip.oosCooldownP20Min}/${trip.oosCooldownP50Min}/${trip.oosCooldownP80Min}m` : ''}`}
+                        className={`font-mono-num rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                          trip.stockProbability >= 0.75
+                            ? 'bg-[#4ade80]/15 text-[#4ade80]'
+                            : trip.stockProbability >= 0.5
+                              ? 'bg-[#fbbf24]/15 text-[#fbbf24]'
+                              : 'bg-[#f87171]/15 text-[#f87171]'
+                        }`}
+                      >
+                        {Math.round(trip.stockProbability * 100)}%
+                      </span>
+                    )}
                   </div>
                   <div className="font-mono-num shrink-0 text-right">
                     <div className={trip.profit > 0 ? 'text-[14px] font-semibold text-[#4ade80]' : 'text-[13px] text-[#7c8596]'}>
@@ -857,6 +885,20 @@ export const TravelPlanView = memo(function TravelPlanView({
                       {(trip.waitMinutes ?? 0) > 0 && (
                         <span className="font-mono-num rounded bg-[#fbbf24]/15 px-1.5 py-0.5 text-[11px] font-medium text-[#fbbf24]">
                           Wait {formatDurationShort(trip.waitMinutes!)}
+                        </span>
+                      )}
+                      {!trip.isLiveSnapshot && trip.stockProbability !== undefined && (
+                        <span
+                          title={`${trip.predictionModel ?? 'semi_markov'} · ±3% flight variance${trip.oosCooldownP50Min ? ` · OOS p20/p50/p80: ${trip.oosCooldownP20Min}/${trip.oosCooldownP50Min}/${trip.oosCooldownP80Min}m` : ''}${trip.peakP90Qty ? ` · peak ~${trip.peakP90Qty.toLocaleString()}` : ''}`}
+                          className={`font-mono-num rounded px-1.5 py-0.5 text-[11px] font-medium ${
+                            trip.stockProbability >= 0.75
+                              ? 'bg-[#4ade80]/15 text-[#4ade80]'
+                              : trip.stockProbability >= 0.5
+                                ? 'bg-[#fbbf24]/15 text-[#fbbf24]'
+                                : 'bg-[#f87171]/15 text-[#f87171]'
+                          }`}
+                        >
+                          {Math.round(trip.stockProbability * 100)}%
                         </span>
                       )}
                       {trip.isOneWayEnd && (

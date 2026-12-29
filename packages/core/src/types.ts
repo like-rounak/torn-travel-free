@@ -120,6 +120,25 @@ export interface TravelMarketItem {
   avg_stock_duration_min?: number | null;
   last_stock_duration_min?: number | null;
   cycle_samples?: number;
+  // Prediction Engine v2 (Semi-Markov OOS cooldown, uncensored peak, shadow accuracy)
+  oos_cooldown_p20_min?: number | null;
+  oos_cooldown_p50_min?: number | null;
+  oos_cooldown_p80_min?: number | null;
+  oos_cooldown_mad_min?: number | null;
+  oos_samples?: number;
+  peak_p90_qty?: number | null;
+  restock_qty_censored?: boolean;
+  model_mae_min?: number | null;
+  interval_mae_min?: number | null;
+  prombot_mae_min?: number | null;
+  prombot_blend_weight?: number;
+}
+
+export interface DemandHourProfileMap {
+  /** Global 24-hour UTC drain multipliers (0..23). */
+  global: number[];
+  /** Per-country shrunk 24-hour UTC drain multipliers (0..23). */
+  byCountry?: Partial<Record<CountryCode, number[]>>;
 }
 
 export interface PriceOverride {
@@ -156,6 +175,7 @@ export interface AlternativeBagItem {
   qty: number;
   profit: number;
   predictedStockOnLanding: number | null;
+  stockProbability?: number;
   stockStatus: EvaluatedMarketItem['stockStatus'];
   forecastSeries: StockForecastPoint[];
 }
@@ -231,6 +251,8 @@ export interface PlannerSettings {
   autoShiftHours: number;
   preferredEndLocation: EndLocation;
   respectAbroadStock: boolean;
+  /** Minimum arrival availability probability (0..1) when respectAbroadStock is enabled. Default 0.75 (Conservative). */
+  minStockProbability?: number;
   allowPausesForRestock: boolean;
   rehabTrip: boolean;
   returnBefore: Record<ReturnBeforeKey, ReturnBeforeRule>;
@@ -327,6 +349,17 @@ export interface PlannedTrip {
   primaryItemId?: number | null;
   predictedStockOnLanding?: number | null;
   worstCaseStockOnLanding?: number | null;
+  /** Calibrated arrival probability (0..1) over ±3% flight variance × OOS/drain uncertainty. */
+  stockProbability?: number;
+  /** Expected profit weighted by stockProbability (`stockProbability * profit`). */
+  expectedProfit?: number;
+  /** Which forecaster produced this landing estimate. */
+  predictionModel?: 'live' | 'semi_markov_oos' | 'semi_markov_drain' | 'ensemble_prombot' | 'legacy_interval';
+  /** OOS cooldown quantile band (minutes) for restock transparency. */
+  oosCooldownP20Min?: number | null;
+  oosCooldownP50Min?: number | null;
+  oosCooldownP80Min?: number | null;
+  peakP90Qty?: number | null;
   isLiveSnapshot?: boolean;
   predictedStockStatus?: EvaluatedMarketItem['stockStatus'];
   predictedRestockAtIso?: string | null;
@@ -410,6 +443,8 @@ export interface PlannerOptions {
   currentTravel?: CurrentTravelState | null;
   bctPrice?: number;
   timing?: PlayerTimingState | null;
+  /** Optional empirical 24-hour UTC diurnal demand multipliers from demand_hour_profile. */
+  demandHourProfile?: DemandHourProfileMap | null;
   /** Optional Travel 2.0 foreign shop catalog enabling outbound two-way trading (BETA). */
   foreignCatalog?: ForeignSellCatalogItem[];
   outboundBuySource?: OutboundBuySource;

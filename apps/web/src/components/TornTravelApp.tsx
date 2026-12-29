@@ -8,6 +8,7 @@ import {
   DEFAULT_PLANNER_SETTINGS,
   generateTravelPlan,
   type CurrentTravelState,
+  type DemandHourProfileMap,
   type ForeignSellCatalogItem,
   type OutboundBuySource,
   type PlannerSettings,
@@ -54,6 +55,7 @@ const IDLE_TRAVEL: CurrentTravelState = {
 interface TornTravelAppProps {
   initialItems: TravelMarketItem[];
   initialForeignCatalog: ForeignSellCatalogItem[];
+  initialDemandProfile?: DemandHourProfileMap | null;
   initialBctPrice: number;
   initialSource: 'supabase' | 'live-fallback';
   initialFetchedAtIso: string;
@@ -62,12 +64,14 @@ interface TornTravelAppProps {
 export function TornTravelApp({
   initialItems,
   initialForeignCatalog,
+  initialDemandProfile = null,
   initialBctPrice,
   initialSource,
   initialFetchedAtIso,
 }: TornTravelAppProps) {
   const [items, setItems] = useState<TravelMarketItem[]>(initialItems);
   const [foreignCatalog, setForeignCatalog] = useState<ForeignSellCatalogItem[]>(initialForeignCatalog);
+  const [demandProfile, setDemandProfile] = useState<DemandHourProfileMap | null>(initialDemandProfile);
   const [betaEnabled, setBetaEnabled] = useState<boolean>(false);
   const [outboundBuySource, setOutboundBuySource] = useState<OutboundBuySource>('best_bulk');
   const [respectCityBuyCap, setRespectCityBuyCap] = useState<boolean>(true);
@@ -224,6 +228,7 @@ export function TornTravelApp({
       const json = (await res.json()) as {
         items?: TravelMarketItem[];
         foreignCatalog?: ForeignSellCatalogItem[];
+        demandHourProfile?: DemandHourProfileMap | null;
         bctPrice?: number;
         source?: 'supabase' | 'live-fallback';
         fetchedAtIso?: string;
@@ -231,6 +236,7 @@ export function TornTravelApp({
       if (json.items) {
         setItems(json.items);
         if (json.foreignCatalog) setForeignCatalog(json.foreignCatalog);
+        if (json.demandHourProfile !== undefined) setDemandProfile(json.demandHourProfile);
         if (json.bctPrice) setBctPrice(json.bctPrice);
         if (json.source) setFeedSource(json.source);
         const ts = json.fetchedAtIso ?? new Date().toISOString();
@@ -395,6 +401,7 @@ export function TornTravelApp({
       generateTravelPlan(items, effectiveSettings, minuteBucket, {
         currentTravel: effectiveCurrentTravel,
         bctPrice,
+        demandHourProfile: demandProfile,
         timing: connected ? (user?.timing ?? null) : null,
         ...(betaEnabled
           ? {
@@ -411,6 +418,7 @@ export function TornTravelApp({
       minuteBucket,
       effectiveCurrentTravel,
       bctPrice,
+      demandProfile,
       connected,
       user?.timing,
       user?.bagItems,

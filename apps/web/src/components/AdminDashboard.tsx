@@ -46,6 +46,24 @@ interface VelocityRow {
   confidence: number;
   calibrated_confidence: number;
   predicted_next_restock_at: string | null;
+  oos_cooldown_p20_min?: number | null;
+  oos_cooldown_p50_min?: number | null;
+  oos_cooldown_p80_min?: number | null;
+  oos_cooldown_mad_min?: number | null;
+  oos_samples?: number;
+  peak_p90_qty?: number | null;
+  restock_qty_censored?: boolean;
+  model_mae_min?: number | null;
+  interval_mae_min?: number | null;
+  prombot_mae_min?: number | null;
+  prombot_blend_weight?: number;
+}
+
+interface ShadowMetric {
+  count: number;
+  maeMin: number | null;
+  hit5mPct: number | null;
+  hit10mPct: number | null;
 }
 
 interface AdminPayload {
@@ -80,6 +98,11 @@ interface AdminPayload {
     planner_mode: string;
     sample_count: number;
   }>;
+  shadowLeaderboard?: {
+    semiMarkovV2: ShadowMetric;
+    legacyIntervalV1: ShadowMetric;
+    prombot: ShadowMetric;
+  };
   velocity: VelocityRow[];
 }
 
@@ -372,6 +395,38 @@ export function AdminDashboard() {
               </div>
             </div>
 
+            {/* Shadow Backtest Model Accuracy Leaderboard (v2 vs v1 vs Prombot) */}
+            {data.shadowLeaderboard && (
+              <section className="rounded-lg border border-[#20242c] bg-[#111317] p-4">
+                <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
+                  <h2 className="text-[14px] font-semibold">Self-graded restock accuracy (14d)</h2>
+                  <span className="text-[11px] text-[#7c8596]">Graded automatically on every 0 → restock event</span>
+                </div>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  {(
+                    [
+                      ['Semi-Markov v2 (OOS)', data.shadowLeaderboard.semiMarkovV2, 'text-[#4ade80]'],
+                      ['Legacy Interval v1', data.shadowLeaderboard.legacyIntervalV1, 'text-[#9aa3b2]'],
+                      ['Prombot ETA', data.shadowLeaderboard.prombot, 'text-[#93c5fd]'],
+                    ] as const
+                  ).map(([label, m, cls]) => (
+                    <div key={label} className="rounded border border-[#20242c] bg-[#16191f] p-3">
+                      <div className={`text-[12px] font-medium ${cls}`}>{label}</div>
+                      <div className="font-mono-num mt-1 flex items-baseline gap-2">
+                        <span className="text-lg font-semibold text-[#eceef2]">
+                          {m.maeMin !== null ? `${m.maeMin.toFixed(1)}m MAE` : 'Collecting…'}
+                        </span>
+                        <span className="text-[11px] text-[#7c8596]">n={m.count}</span>
+                      </div>
+                      <div className="font-mono-num mt-1 text-[11px] text-[#7c8596]">
+                        ±5m: {m.hit5mPct !== null ? `${m.hit5mPct}%` : '—'} · ±10m: {m.hit10mPct !== null ? `${m.hit10mPct}%` : '—'}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
+
             {/* Prediction Confidence across ALL tracked items */}
             <section className="rounded-lg border border-[#20242c] bg-[#111317]">
               <div className="space-y-3 border-b border-[#20242c] px-4 py-3">
@@ -438,6 +493,9 @@ export function AdminDashboard() {
                           {sortArrow(sortCol === 'avg_restock_interval_min', sortDir)}
                         </button>
                       </th>
+                      <th className="px-3 py-2 text-right font-normal" title="Semi-Markov OOS cooldown quantiles (p20 / p50 / p80) and MAD">
+                        OOS p50 (p20–p80)
+                      </th>
                       <th className="px-3 py-2 text-right font-normal">
                         <button type="button" onClick={() => toggleSort('avg_stock_duration_min')} className="inline-flex items-center gap-1 hover:text-[#eceef2]">
                           <span>Lasts</span>
@@ -446,7 +504,7 @@ export function AdminDashboard() {
                       </th>
                       <th className="px-3 py-2 text-right font-normal">
                         <button type="button" onClick={() => toggleSort('avg_restock_qty')} className="inline-flex items-center gap-1 hover:text-[#eceef2]">
-                          <span>Avg qty</span>
+                          <span>p90 / Avg qty</span>
                           {sortArrow(sortCol === 'avg_restock_qty', sortDir)}
                         </button>
                       </th>
@@ -473,7 +531,7 @@ export function AdminDashboard() {
                   <tbody className="divide-y divide-[#1a1d24]">
                     {visibleVelocity.length === 0 ? (
                       <tr>
-                        <td colSpan={8} className="px-4 py-8 text-center text-[#7c8596]">
+                        <td colSpan={9} className="px-4 py-8 text-center text-[#7c8596]">
                           No items match this filter.
                         </td>
                       </tr>
@@ -503,11 +561,26 @@ export function AdminDashboard() {
                             {v.avg_restock_interval_min ? formatDurationShort(v.avg_restock_interval_min) : '—'}
                             {v.restock_interval_stddev_min !== null ? ` ±${v.restock_interval_stddev_min}m` : ''}
                           </td>
+                          <td className="font-mono-num px-3 py-2 text-right text-[#4ade80]">
+                            {v.oos_cooldown_p50_min !== null && v.oos_cooldown_p50_min !== undefined ? (
+                              <span title={`MAD ${v.oos_cooldown_mad_min ?? '?'}m · n=${v.oos_samples ?? 0}${v.prombot_blend_weight ? ` · PB blend ${Math.round(v.prombot_blend_weight * 100)}%` : ''}`}>
+                                {v.oos_cooldown_p50_min}m{' '}
+                                <span className="text-[#677080]">({v.oos_cooldown_p20_min}–{v.oos_cooldown_p80_min})</span>
+                              </span>
+                            ) : (
+                              <span className="text-[#555d6e]">—</span>
+                            )}
+                          </td>
                           <td className="font-mono-num px-3 py-2 text-right text-[#9aa3b2]">
                             {v.avg_stock_duration_min ? formatDurationShort(v.avg_stock_duration_min) : '—'}
                           </td>
                           <td className="font-mono-num px-3 py-2 text-right text-[#9aa3b2]">
-                            {v.avg_restock_qty ? v.avg_restock_qty.toLocaleString() : '—'}
+                            {v.peak_p90_qty ? v.peak_p90_qty.toLocaleString() : v.avg_restock_qty ? v.avg_restock_qty.toLocaleString() : '—'}
+                            {v.restock_qty_censored && (
+                              <span className="ml-1 text-[10px] text-[#fbbf24]" title="Fast sellout (<10m) — borrowed sibling country peak prior">
+                                *
+                              </span>
+                            )}
                           </td>
                           <td className="font-mono-num px-3 py-2 text-right text-[#9aa3b2]">
                             {Number(v.avg_drain_per_min || 0).toFixed(1)}

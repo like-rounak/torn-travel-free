@@ -642,6 +642,27 @@ export const SettingsPanel = memo(function SettingsPanel({
               className="h-4 w-4 accent-[#3b82f6]"
             />
           </label>
+          {settings.respectAbroadStock && (
+            <div className="flex items-center justify-between gap-2 pl-3 text-[12px]">
+              <span className="text-[#7c8596]" title="Minimum calibrated stock probability on arrival (±3% flight variance × OOS/drain uncertainty)">
+                Stock risk
+              </span>
+              <div className="grid grid-cols-2 rounded border border-[#20242c] bg-[#16191f] p-0.5 text-[11px]">
+                <SegBtn
+                  active={(settings.minStockProbability ?? 0.75) >= 0.7}
+                  onClick={() => onChange({ minStockProbability: 0.75 })}
+                >
+                  Safe ≥75%
+                </SegBtn>
+                <SegBtn
+                  active={(settings.minStockProbability ?? 0.75) < 0.7}
+                  onClick={() => onChange({ minStockProbability: 0.5 })}
+                >
+                  Bal ≥50%
+                </SegBtn>
+              </div>
+            </div>
+          )}
           <label
             className={`flex items-start justify-between gap-2 pl-3 text-[12px] ${
               settings.respectAbroadStock
