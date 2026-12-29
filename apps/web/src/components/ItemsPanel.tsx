@@ -97,7 +97,7 @@ export const ItemsPanel = memo(function ItemsPanel({
                 ? 'text-[#f87171]'
                 : e.item.stock <= 50
                   ? 'text-[#fbbf24]'
-                  : 'text-[#9aa3b2]';
+                  : 'text-[#4ade80]';
 
             return (
               <div
