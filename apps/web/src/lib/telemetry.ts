@@ -104,7 +104,7 @@ export function clearPendingTripIntent(): void {
 /**
  * Emits one anonymous trip outcome once a player starts returning from abroad
  * (even across page reloads when `prevStatus` is `null`), using Torn's live
- * `travelinventory` (Limited+ key). Never emits false `miss_empty` when Torn
+ * `travelinventory` (Limited access key). Never emits false `miss_empty` when Torn
  * clears `travelinventory` after landing back in Torn.
  */
 export function maybeFlushTripOutcome(

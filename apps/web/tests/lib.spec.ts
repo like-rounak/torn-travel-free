@@ -13,7 +13,13 @@ import {
   toLocalTimeInput,
 } from '@/lib/format';
 import { decodeSettingsCode, encodeSettingsCode } from '@/lib/settings-codec';
-import { TornApiError, fetchItemMarketListingsClient, fetchTornUserSnapshotClient, maskApiKey } from '@/lib/torn-client';
+import {
+  TornApiError,
+  fetchCityShopsLiveClient,
+  fetchItemMarketListingsClient,
+  fetchTornUserSnapshotClient,
+  maskApiKey,
+} from '@/lib/torn-client';
 import { GET as getMarketRoute } from '@/app/api/market/route';
 import { loadMarketFeed } from '@/lib/market-feed';
 
@@ -397,5 +403,37 @@ describe('market-feed & /api/market route', () => {
       rateLimited: true,
     });
     expect(await fetchItemMarketListingsClient('validkey1234', 0)).toEqual([]);
+  });
+
+  it('parses Torn v2 cityshops (array and keyed-map shapes), sums stock across shops, picks lowest price, and throws on API errors', async () => {
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        jsonRes({
+          cityshops: [
+            { name: 'Bits n Bobs', inventory: [{ id: 107, price: 360_000, in_stock: 4 }] },
+            { name: 'Super Store', inventory: [{ item_id: 107, cost: 350_000, amount: 8 }, { id: 8, price: 2_500, quantity: 0 }] },
+          ],
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonRes({
+          shops: {
+            '1': { name: 'Jewelry', items: [{ id: 206, price: 750_000, stock: 5 }] },
+          },
+        }),
+      )
+      .mockResolvedValueOnce(jsonRes({ error: { code: 2, error: 'Incorrect key' } }));
+
+    const res1 = await fetchCityShopsLiveClient('validkey1234');
+    expect(res1[107]).toEqual({ price: 350_000, inStock: 12, shopName: 'Super Store' });
+    expect(res1[8]).toEqual({ price: 2_500, inStock: 0, shopName: 'Super Store' });
+
+    const res2 = await fetchCityShopsLiveClient('validkey1234');
+    expect(res2[206]).toEqual({ price: 750_000, inStock: 5, shopName: 'Jewelry' });
+
+    await expect(fetchCityShopsLiveClient('badkey1234')).rejects.toMatchObject({
+      code: 2,
+      fatalKey: true,
+    });
   });
 });
