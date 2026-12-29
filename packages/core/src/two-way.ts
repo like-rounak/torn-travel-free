@@ -391,7 +391,7 @@ export function computeTwoWayTradePlan(
     const tripBct = isActiveTrip ? 0 : bctPrice;
     const cashBudget = isActiveTrip
       ? settings.cashOnHand ?? settings.maxCashPerTrip
-      : settings.maxCashPerTrip ?? settings.cashOnHand;
+      : settings.maxCashPerTrip;
 
     const outbound = isActiveTrip
       ? {
