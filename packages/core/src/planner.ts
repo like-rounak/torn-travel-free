@@ -1089,6 +1089,7 @@ function makeBagCandidates(
   minStockProbability: number = 0.75,
   demandProfile?: DemandHourProfileMap | null,
   minStockOnLanding: number = 0,
+  distCache?: Map<string, ReturnType<typeof predictStockDistributionAtTime>>,
 ): CountryItemCandidate[] {
   return group.map((e) => {
     if (!respectStock) {
@@ -1115,14 +1116,19 @@ function makeBagCandidates(
       1,
       e.item.stock > 0 ? Math.min(e.effectiveCapacity, e.item.stock) : e.effectiveCapacity,
     );
-    const dist = predictStockDistributionAtTime(
-      e.item,
-      landMs,
-      e.oneWayMinutes,
-      nowMs,
-      targetQty,
-      demandProfile,
-    );
+    const cacheKey = distCache ? `${e.key}:${landMs}:${targetQty}` : '';
+    let dist = distCache?.get(cacheKey);
+    if (!dist) {
+      dist = predictStockDistributionAtTime(
+        e.item,
+        landMs,
+        e.oneWayMinutes,
+        nowMs,
+        targetQty,
+        demandProfile,
+      );
+      if (distCache) distCache.set(cacheKey, dist);
+    }
     if (dist.worstCaseStock <= 0 && dist.probability < minStockProbability) {
       return {
         evalItem: e,
@@ -1313,6 +1319,8 @@ export function generateTravelPlan(
   // Always use conservative >=75% availability confidence (risk toggle removed for simplicity).
   const minProb = 0.75;
   const demandProfile = options.demandHourProfile ?? null;
+  // Memoize expensive quadrature stock distributions across repeated beam/gap evaluations.
+  const distCache = new Map<string, ReturnType<typeof predictStockDistributionAtTime>>();
 
   const currentTravel: CurrentTravelState | null = options.currentTravel ?? null;
   // Mixed-bag optimization is reserved strictly for the current live flight/abroad trip.
@@ -1430,6 +1438,7 @@ export function generateTravelPlan(
         minProb,
         demandProfile,
         minStockOnLanding,
+        distCache,
       );
       const bag = solveCountryBag(cands, settings, activeCashBudget);
 
@@ -1516,6 +1525,7 @@ export function generateTravelPlan(
           minProb,
           demandProfile,
           minStockOnLanding,
+          distCache,
         ),
         futureBagSettings,
         cashAfterOutbound(rehabCash, bctPrice, rehabOutbound),
@@ -1759,7 +1769,7 @@ export function generateTravelPlan(
               const departMs = currentMs + waitMin * 60_000;
               const landMs = departMs + oneWay * 60_000;
               const bag = solveCountryBag(
-                makeBagCandidates(group, true, landMs, nowMs, node.consumed, false, minProb, demandProfile, minStockOnLanding),
+                makeBagCandidates(group, true, landMs, nowMs, node.consumed, false, minProb, demandProfile, minStockOnLanding, distCache),
                 futureBagSettings,
                 bagCash,
               );
@@ -1934,14 +1944,19 @@ export function generateTravelPlan(
                 1,
                 ev.item.stock > 0 ? Math.min(ev.effectiveCapacity, ev.item.stock) : ev.effectiveCapacity,
               );
-              const dist = predictStockDistributionAtTime(
-                ev.item,
-                landMs,
-                ev.oneWayMinutes,
-                nowMs,
-                targetQty,
-                demandProfile,
-              );
+              const cacheKey = `${k}:${landMs}:${targetQty}`;
+              let dist = distCache.get(cacheKey);
+              if (!dist) {
+                dist = predictStockDistributionAtTime(
+                  ev.item,
+                  landMs,
+                  ev.oneWayMinutes,
+                  nowMs,
+                  targetQty,
+                  demandProfile,
+                );
+                distCache.set(cacheKey, dist);
+              }
               const remaining = Math.max(0, dist.stock - used);
               if (minStockOnLanding > 0 && remaining < minStockOnLanding) return false;
               const safe = Math.min(dist.stock, dist.worstCaseStock > 0 ? dist.worstCaseStock : dist.stock);
@@ -2022,6 +2037,7 @@ export function generateTravelPlan(
                     minProb,
                     demandProfile,
                     minStockOnLanding,
+                    distCache,
                   ),
                   futureBagSettings,
                   bagCash,

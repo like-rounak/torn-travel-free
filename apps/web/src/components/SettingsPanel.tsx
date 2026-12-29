@@ -1,7 +1,7 @@
 'use client';
 
 import dynamic from 'next/dynamic';
-import { memo, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import {
   Calculator,
   Check,
@@ -31,7 +31,14 @@ import {
   type TornKeyTier,
   type TravelMethod,
 } from '@torn-travel/core';
-import { formatDurationShort, formatMoney, resolveTimeOnlyWindow, toLocalTimeInput } from '@/lib/format';
+import {
+  formatCashInputValue,
+  formatDurationShort,
+  formatMoney,
+  parseCashInput,
+  resolveTimeOnlyWindow,
+  toLocalTimeInput,
+} from '@/lib/format';
 import { decodeSettingsCode, encodeSettingsCode } from '@/lib/settings-codec';
 import { trackEvent } from '@/lib/telemetry';
 import { CountryFlag } from './CountryFlag';
@@ -46,6 +53,7 @@ interface SettingsPanelProps {
   onChange: (patch: Partial<PlannerSettings>) => void;
   bctPrice: number;
   connected: boolean;
+  betaMode?: boolean;
   accessLevel?: TornKeyTier;
   apiCashOnHand?: number;
   timing?: PlayerTimingState | null;
@@ -135,6 +143,7 @@ export const SettingsPanel = memo(function SettingsPanel({
   onChange,
   bctPrice,
   connected,
+  betaMode = false,
   accessLevel,
   apiCashOnHand,
   timing,
@@ -156,10 +165,15 @@ export const SettingsPanel = memo(function SettingsPanel({
   // Draft values keep dragging at 60fps and prevent the plan table above from shifting mid-drag.
   const [draftCashStep, setDraftCashStep] = useState<number | null>(null);
   const [draftFlyCashStep, setDraftFlyCashStep] = useState<number | null>(null);
+  const [draftCashText, setDraftCashText] = useState<string | null>(null);
+  const [draftFlyCashText, setDraftFlyCashText] = useState<string | null>(null);
+  const [cashTextErr, setCashTextErr] = useState(false);
+  const [flyCashTextErr, setFlyCashTextErr] = useState(false);
   const [draftMinStock, setDraftMinStock] = useState<string | null>(null);
   const [draftEnergy, setDraftEnergy] = useState<number | null>(null);
   const [draftNerve, setDraftNerve] = useState<number | null>(null);
-  const now = Date.now();
+  const [renderBaseMs] = useState<number>(() => Date.now());
+  const now = renderBaseMs;
 
   const handleExportCode = async () => {
     const code = encodeSettingsCode(settings);
@@ -249,10 +263,42 @@ export const SettingsPanel = memo(function SettingsPanel({
     }
   };
 
-  const allowedCountries = COUNTRIES.filter((c) => {
-    const rt = getOneWayFlightMinutes(c.code, settings.travelMethod, settings.mailingBook) * 2 + transferMin;
-    return maxRtMin === null || rt <= maxRtMin;
-  });
+  const commitCashText = (raw: string) => {
+    const parsed = parseCashInput(raw);
+    if (!parsed.ok) {
+      setCashTextErr(true);
+      return;
+    }
+    setCashTextErr(false);
+    setDraftCashText(null);
+    setDraftCashStep(null);
+    if (parsed.value !== settings.maxCashPerTrip) {
+      onChange({ maxCashPerTrip: parsed.value });
+    }
+  };
+
+  const commitFlyCashText = (raw: string) => {
+    const parsed = parseCashInput(raw);
+    if (!parsed.ok) {
+      setFlyCashTextErr(true);
+      return;
+    }
+    setFlyCashTextErr(false);
+    setDraftFlyCashText(null);
+    setDraftFlyCashStep(null);
+    if (parsed.value !== currentFlyCash) {
+      onChange({ maxCarryFlightCash: parsed.value });
+    }
+  };
+
+  const allowedCountries = useMemo(
+    () =>
+      COUNTRIES.filter((c) => {
+        const rt = getOneWayFlightMinutes(c.code, settings.travelMethod, settings.mailingBook) * 2 + transferMin;
+        return maxRtMin === null || rt <= maxRtMin;
+      }),
+    [settings.travelMethod, settings.mailingBook, transferMin, maxRtMin],
+  );
 
   const updateReturnRule = (key: ReturnBeforeKey, patch: Partial<{ enabled: boolean; leewayMinutes: number }>) => {
     onChange({
@@ -380,71 +426,150 @@ export const SettingsPanel = memo(function SettingsPanel({
             )}
           </div>
 
-          <div>
-            <div className="mb-1.5 flex items-center justify-between text-[12px]">
-              <span className="text-[#7c8596]">Max. cash per trip</span>
-              <span className="font-mono-num flex items-center gap-1.5 font-medium text-[#eceef2]">
-                {draftCashStep !== null && (
-                  <span className="font-sans text-[10px] font-normal text-[#7c8596]">release to apply</span>
-                )}
-                <span>{displayedMaxCash === null ? '∞' : formatMoney(displayedMaxCash)}</span>
-              </span>
-            </div>
-            <input
-              type="range"
-              aria-label="Maximum cash per trip"
-              min={0}
-              max={MAX_CASH_STEPS}
-              step={1}
-              value={cashSliderVal}
-              onChange={(e) => setDraftCashStep(Number(e.target.value))}
-              onPointerUp={(e) => commitCash(Number(e.currentTarget.value))}
-              onPointerCancel={(e) => commitCash(Number(e.currentTarget.value))}
-              onTouchEnd={(e) => commitCash(Number(e.currentTarget.value))}
-              onMouseUp={(e) => commitCash(Number(e.currentTarget.value))}
-              onKeyUp={(e) => commitCash(Number(e.currentTarget.value))}
-              onBlur={(e) => {
-                if (draftCashStep !== null) commitCash(Number(e.currentTarget.value));
-              }}
-              className="tt-slider w-full"
-            />
-            <div className="mt-2 flex flex-wrap gap-1.5">
-              {CASH_PRESETS.map(([val, label]) => {
-                const active = displayedMaxCash === val;
-                return (
-                  <button
-                    key={label}
-                    type="button"
-                    onClick={() => {
-                      setDraftCashStep(null);
-                      if (settings.maxCashPerTrip !== val) onChange({ maxCashPerTrip: val });
+          {betaMode && (
+            <div>
+              <div className="mb-1.5 flex items-center justify-between gap-2 text-[12px]">
+                <label
+                  htmlFor="torn-buy-budget-input"
+                  className="text-[#7c8596]"
+                  title="Cash spent at home in Torn per trip on outbound items and BCT (e.g. 10k, 1.5m, 100000, ∞)."
+                >
+                  Torn buy budget
+                </label>
+                <div className="flex items-center gap-1.5">
+                  {draftCashStep !== null && (
+                    <span className="text-[10px] text-[#7c8596]">release to apply</span>
+                  )}
+                  <input
+                    id="torn-buy-budget-input"
+                    type="text"
+                    inputMode="decimal"
+                    aria-label="Torn buy budget"
+                    placeholder="∞"
+                    value={draftCashText ?? formatCashInputValue(displayedMaxCash)}
+                    onChange={(e) => {
+                      setDraftCashText(e.target.value);
+                      if (cashTextErr) setCashTextErr(false);
                     }}
-                    className={`font-mono-num flex-1 rounded border px-1.5 py-1 text-[11px] transition ${
-                      active
-                        ? 'border-[#eceef2] bg-[#eceef2] font-semibold text-[#0b0c0e]'
-                        : 'border-[#20242c] bg-[#16191f] text-[#9aa3b2] hover:border-[#3d4452] hover:text-[#eceef2]'
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.currentTarget.blur();
+                      } else if (e.key === 'Escape') {
+                        setDraftCashText(null);
+                        setCashTextErr(false);
+                      }
+                    }}
+                    onBlur={(e) => commitCashText(e.currentTarget.value)}
+                    className={`font-mono-num w-24 rounded border bg-[#16191f] px-2 py-0.5 text-right text-[12px] text-[#eceef2] placeholder:text-[#677080] focus:outline-none ${
+                      cashTextErr ? 'border-[#f87171]' : 'border-[#20242c] focus:border-[#3d4452]'
                     }`}
-                  >
-                    {label}
-                  </button>
-                );
-              })}
+                  />
+                </div>
+              </div>
+              <input
+                type="range"
+                aria-label="Torn buy budget slider"
+                min={0}
+                max={MAX_CASH_STEPS}
+                step={1}
+                value={cashSliderVal}
+                onChange={(e) => {
+                  setDraftCashText(null);
+                  setCashTextErr(false);
+                  setDraftCashStep(Number(e.target.value));
+                }}
+                onPointerUp={(e) => {
+                  if (draftCashStep !== null) commitCash(Number(e.currentTarget.value));
+                }}
+                onPointerCancel={(e) => {
+                  if (draftCashStep !== null) commitCash(Number(e.currentTarget.value));
+                }}
+                onTouchEnd={(e) => {
+                  if (draftCashStep !== null) commitCash(Number(e.currentTarget.value));
+                }}
+                onMouseUp={(e) => {
+                  if (draftCashStep !== null) commitCash(Number(e.currentTarget.value));
+                }}
+                onKeyUp={(e) => {
+                  if (draftCashStep !== null) commitCash(Number(e.currentTarget.value));
+                }}
+                onBlur={(e) => {
+                  if (draftCashStep !== null) commitCash(Number(e.currentTarget.value));
+                }}
+                className="tt-slider w-full"
+              />
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {CASH_PRESETS.map(([val, label]) => {
+                  const active = displayedMaxCash === val;
+                  return (
+                    <button
+                      key={label}
+                      type="button"
+                      onClick={() => {
+                        setDraftCashStep(null);
+                        setDraftCashText(null);
+                        setCashTextErr(false);
+                        if (settings.maxCashPerTrip !== val) onChange({ maxCashPerTrip: val });
+                      }}
+                      className={`font-mono-num flex-1 rounded border px-1.5 py-1 text-[11px] transition ${
+                        active
+                          ? 'border-[#eceef2] bg-[#eceef2] font-semibold text-[#0b0c0e]'
+                          : 'border-[#20242c] bg-[#16191f] text-[#9aa3b2] hover:border-[#3d4452] hover:text-[#eceef2]'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="mt-1 text-[11px] text-[#677080]">
+                Spent in Torn on outbound buys (type 10k, 1.5m, 100000, or blank for ∞).
+              </p>
             </div>
-          </div>
+          )}
 
-          <div className="pt-1">
-            <div className="mb-1.5 flex items-center justify-between text-[12px]">
-              <span className="text-[#7c8596]" title="Caps wallet cash carried abroad (mug protection). In BETA mode, outbound sales still fund return buys.">
+          <div className={betaMode ? 'pt-1' : ''}>
+            <div className="mb-1.5 flex items-center justify-between gap-2 text-[12px]">
+              <label
+                htmlFor="fly-with-cash-input"
+                className="text-[#7c8596]"
+                title="Caps wallet cash carried abroad (mug protection). In BETA mode, outbound sales still fund return buys."
+              >
                 Fly with cash
-              </span>
-              <span className="font-mono-num flex items-center gap-1.5 font-medium text-[#eceef2]">
+              </label>
+              <div className="flex items-center gap-1.5">
                 {draftFlyCashStep !== null && (
-                  <span className="font-sans text-[10px] font-normal text-[#7c8596]">release to apply</span>
+                  <span className="text-[10px] text-[#7c8596]">release to apply</span>
                 )}
-                <span className={displayedFlyCash === 0 ? 'text-[#4ade80]' : ''}>
-                  {displayedFlyCash === null ? '∞' : formatMoney(displayedFlyCash)}
-                </span>
-              </span>
+                <input
+                  id="fly-with-cash-input"
+                  type="text"
+                  inputMode="decimal"
+                  aria-label="Fly with cash"
+                  placeholder="∞"
+                  value={draftFlyCashText ?? formatCashInputValue(displayedFlyCash)}
+                  onChange={(e) => {
+                    setDraftFlyCashText(e.target.value);
+                    if (flyCashTextErr) setFlyCashTextErr(false);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.currentTarget.blur();
+                    } else if (e.key === 'Escape') {
+                      setDraftFlyCashText(null);
+                      setFlyCashTextErr(false);
+                    }
+                  }}
+                  onBlur={(e) => commitFlyCashText(e.currentTarget.value)}
+                  className={`font-mono-num w-24 rounded border bg-[#16191f] px-2 py-0.5 text-right text-[12px] placeholder:text-[#677080] focus:outline-none ${
+                    flyCashTextErr
+                      ? 'border-[#f87171] text-[#eceef2]'
+                      : displayedFlyCash === 0 && draftFlyCashText === null
+                        ? 'border-[#20242c] text-[#4ade80] focus:border-[#3d4452]'
+                        : 'border-[#20242c] text-[#eceef2] focus:border-[#3d4452]'
+                  }`}
+                />
+              </div>
             </div>
             <input
               type="range"
@@ -453,12 +578,26 @@ export const SettingsPanel = memo(function SettingsPanel({
               max={MAX_CASH_STEPS}
               step={1}
               value={flyCashSliderVal}
-              onChange={(e) => setDraftFlyCashStep(Number(e.target.value))}
-              onPointerUp={(e) => commitFlyCash(Number(e.currentTarget.value))}
-              onPointerCancel={(e) => commitFlyCash(Number(e.currentTarget.value))}
-              onTouchEnd={(e) => commitFlyCash(Number(e.currentTarget.value))}
-              onMouseUp={(e) => commitFlyCash(Number(e.currentTarget.value))}
-              onKeyUp={(e) => commitFlyCash(Number(e.currentTarget.value))}
+              onChange={(e) => {
+                setDraftFlyCashText(null);
+                setFlyCashTextErr(false);
+                setDraftFlyCashStep(Number(e.target.value));
+              }}
+              onPointerUp={(e) => {
+                if (draftFlyCashStep !== null) commitFlyCash(Number(e.currentTarget.value));
+              }}
+              onPointerCancel={(e) => {
+                if (draftFlyCashStep !== null) commitFlyCash(Number(e.currentTarget.value));
+              }}
+              onTouchEnd={(e) => {
+                if (draftFlyCashStep !== null) commitFlyCash(Number(e.currentTarget.value));
+              }}
+              onMouseUp={(e) => {
+                if (draftFlyCashStep !== null) commitFlyCash(Number(e.currentTarget.value));
+              }}
+              onKeyUp={(e) => {
+                if (draftFlyCashStep !== null) commitFlyCash(Number(e.currentTarget.value));
+              }}
               onBlur={(e) => {
                 if (draftFlyCashStep !== null) commitFlyCash(Number(e.currentTarget.value));
               }}
@@ -473,6 +612,8 @@ export const SettingsPanel = memo(function SettingsPanel({
                     type="button"
                     onClick={() => {
                       setDraftFlyCashStep(null);
+                      setDraftFlyCashText(null);
+                      setFlyCashTextErr(false);
                       if (currentFlyCash !== val) onChange({ maxCarryFlightCash: val });
                     }}
                     className={`font-mono-num flex-1 rounded border px-1.5 py-1 text-[11px] transition ${
@@ -487,7 +628,9 @@ export const SettingsPanel = memo(function SettingsPanel({
               })}
             </div>
             <p className="mt-1 text-[11px] text-[#677080]">
-              Caps wallet cash carried abroad ($0 keeps flying mug-safe in BETA).
+              {betaMode
+                ? 'Caps wallet cash carried abroad ($0 keeps flying mug-safe).'
+                : 'Caps cash carried abroad (type 10k, 1.5m, 100000, or blank for ∞).'}
             </p>
           </div>
         </div>
@@ -754,14 +897,10 @@ export const SettingsPanel = memo(function SettingsPanel({
                 max={50000}
                 step={50}
                 value={draftMinStock ?? String(settings.minStockOnLanding ?? 1000)}
-                onChange={(e) => {
-                  const raw = e.target.value;
-                  setDraftMinStock(raw);
-                  if (raw.trim() === '') return;
-                  const parsed = Math.floor(Number(raw));
-                  if (Number.isFinite(parsed) && parsed >= 0) {
-                    onChange({ minStockOnLanding: Math.min(50_000, parsed) });
-                  }
+                onChange={(e) => setDraftMinStock(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') e.currentTarget.blur();
+                  else if (e.key === 'Escape') setDraftMinStock(null);
                 }}
                 onBlur={(e) => {
                   const raw = e.currentTarget.value.trim();

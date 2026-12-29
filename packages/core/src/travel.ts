@@ -267,10 +267,26 @@ export function parseTornProfileStatus(raw: Record<string, unknown>): UserTravel
   const level =
     typeof raw.level === 'number' && Number.isFinite(raw.level) ? Math.floor(raw.level) : undefined;
 
+  let profileImageUrl: string | null = null;
+  if (typeof raw.profile_image === 'string' && raw.profile_image.trim()) {
+    try {
+      const parsed = new URL(raw.profile_image.trim());
+      if (
+        parsed.protocol === 'https:' &&
+        (parsed.hostname === 'profileimages.torn.com' || parsed.hostname === 'www.torn.com')
+      ) {
+        profileImageUrl = parsed.toString();
+      }
+    } catch {
+      profileImageUrl = null;
+    }
+  }
+
   return {
     tornId: Number(raw.player_id ?? raw.id ?? 0),
     name: String(raw.name ?? 'Unknown'),
     level,
+    profileImageUrl,
     state,
     description,
     destination: destination === 'Torn' ? null : destination,

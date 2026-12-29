@@ -11,12 +11,15 @@ import {
   EyeOff,
   Flag,
   Flame,
+  Gauge,
   Pause,
   Pill,
   Plane,
   ShieldAlert,
   Syringe,
+  TrendingUp,
   Users,
+  Wallet,
   Zap,
 } from 'lucide-react';
 import {
@@ -182,7 +185,7 @@ function SegmentSawtoothSvg({
   );
 }
 
-function PredictionTimeline({
+const PredictionTimeline = memo(function PredictionTimeline({
   plan,
   settings,
   hasActiveFlight,
@@ -442,7 +445,7 @@ function PredictionTimeline({
       </div>
     </div>
   );
-}
+});
 
 export const TravelPlanView = memo(function TravelPlanView({
   plan,
@@ -657,7 +660,10 @@ export const TravelPlanView = memo(function TravelPlanView({
       {/* Clean 3-Card Hairline KPI Strip */}
       <div className="grid grid-cols-3 divide-x divide-[#20242c] border-b border-[#20242c]">
         <div className="px-3 py-3 sm:px-5 sm:py-3.5">
-          <div className="text-[11px] text-[#7c8596] sm:text-[12px]">Net profit</div>
+          <div className="flex items-center gap-1.5 text-[11px] text-[#7c8596] sm:text-[12px]">
+            <TrendingUp className="h-3.5 w-3.5 shrink-0 text-[#4ade80]" />
+            <span>Net profit</span>
+          </div>
           <div className="font-mono-num mt-0.5 text-[16px] font-semibold text-[#4ade80] sm:text-xl">
             {formatMoney(plan.summary.totalProfit)}
           </div>
@@ -668,13 +674,19 @@ export const TravelPlanView = memo(function TravelPlanView({
           )}
         </div>
         <div className="px-3 py-3 sm:px-5 sm:py-3.5">
-          <div className="text-[11px] text-[#7c8596] sm:text-[12px]">Rate / hr</div>
+          <div className="flex items-center gap-1.5 text-[11px] text-[#7c8596] sm:text-[12px]">
+            <Gauge className="h-3.5 w-3.5 shrink-0 text-[#93c5fd]" />
+            <span>Rate / hr</span>
+          </div>
           <div className="font-mono-num mt-0.5 text-[16px] font-semibold text-[#eceef2] sm:text-xl">
             {formatMoney(plan.summary.profitPerHour)}
           </div>
         </div>
         <div className="px-3 py-3 sm:px-5 sm:py-3.5">
-          <div className="text-[11px] text-[#7c8596] sm:text-[12px]">Total cash</div>
+          <div className="flex items-center gap-1.5 text-[11px] text-[#7c8596] sm:text-[12px]">
+            <Wallet className="h-3.5 w-3.5 shrink-0 text-[#fbbf24]" />
+            <span>Total cash</span>
+          </div>
           <div className="font-mono-num mt-0.5 text-[16px] font-semibold text-[#eceef2] sm:text-xl">
             {formatMoney(plan.summary.totalCashTurnover)}
           </div>
@@ -689,7 +701,7 @@ export const TravelPlanView = memo(function TravelPlanView({
       {/* Trip Ledger (mobile cards + desktop table) */}
       {plan.trips.length === 0 ? (
         <div className="px-5 py-12 text-center text-[13px] text-[#7c8596]">
-          No profitable trips fit this window, energy/nerve cap, cash limit, or filter set. Try lowering Min. stock on landing, widening E/N waste, raising Max. cash per trip, or toggling abroad stock.
+          No profitable trips fit this window, energy/nerve cap, cash limit, or filter set. Try lowering Min. stock on landing, widening E/N waste, raising Fly with cash, or toggling abroad stock.
         </div>
       ) : (
         <>
