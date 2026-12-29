@@ -354,6 +354,7 @@ describe('planner algorithms & forecasting', () => {
         preferredEndLocation: 'abroad',
         enabledCountries: ['swi'],
         respectAbroadStock: true,
+        minStockOnLanding: 0,
         allowPausesForRestock: true,
       },
       NOW,
@@ -688,6 +689,7 @@ describe('outbound blacklist & fly-with-cash slider caps ($0 to ∞)', () => {
         enabledCountries: ['swi'],
         maxCashPerTrip: 10_000_000,
         maxCarryFlightCash: 0,
+        minStockOnLanding: 0,
       },
       NOW,
       { foreignCatalog: catalogWithXanax, outboundBuySource: 'best_bulk' },
@@ -716,5 +718,44 @@ describe('outbound blacklist & fly-with-cash slider caps ($0 to ∞)', () => {
     // Outbound sells 10x Xanax for 9M, so max affordable return items at 1M each is 9 (0 extra wallet cash carried!)
     expect(swi.outboundRevenue).toBe(9_000_000);
     expect(swi.inboundQty).toBe(9);
+  });
+
+  it('defaults minStockOnLanding to 1000 and filters low-stock predicted trips while keeping near-landing live snapshots', () => {
+    expect(DEFAULT_PLANNER_SETTINGS.minStockOnLanding).toBe(1000);
+
+    const low = makeItem({ country_code: 'swi', item_id: 274, item_name: 'Panda Plushie', stock: 500, avg_drain_per_min: 0, cost: 400, market_price: 90_000 });
+    const high = makeItem({ country_code: 'swi', item_id: 273, item_name: 'Chamois Plushie', stock: 1200, avg_drain_per_min: 0, cost: 400, market_price: 20_000 });
+
+    const withDefault1000 = generateTravelPlan(
+      [low, high],
+      { ...DEFAULT_PLANNER_SETTINGS, travelMethod: 'business', autoShiftHours: 4, enabledCountries: ['swi'] },
+      NOW,
+    );
+    expect(withDefault1000.trips[0]?.items[0]?.itemId).toBe(273);
+
+    const withZeroMin = generateTravelPlan(
+      [low, high],
+      { ...DEFAULT_PLANNER_SETTINGS, travelMethod: 'business', autoShiftHours: 4, enabledCountries: ['swi'], minStockOnLanding: 0 },
+      NOW,
+    );
+    expect(withZeroMin.trips[0]?.items[0]?.itemId).toBe(274);
+
+    // Near-landing live snapshot (<=10m) still surfaces live stock even when below minStockOnLanding
+    const liveNearLanding = generateTravelPlan(
+      [low],
+      { ...DEFAULT_PLANNER_SETTINGS, travelMethod: 'business', autoShiftHours: 4, enabledCountries: ['swi'] },
+      NOW,
+      {
+        currentTravel: {
+          status: 'flying_to',
+          countryCode: 'swi',
+          countryName: 'Switzerland',
+          timeLeftMinutes: 5,
+          arrivesAtIso: new Date(NOW + 5 * 60_000).toISOString(),
+        },
+      },
+    );
+    expect(liveNearLanding.trips[0]?.isLiveSnapshot).toBe(true);
+    expect(liveNearLanding.trips[0]?.items[0]?.itemId).toBe(274);
   });
 });

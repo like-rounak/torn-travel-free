@@ -657,7 +657,7 @@ export const TravelPlanView = memo(function TravelPlanView({
       {/* Trip Ledger (mobile cards + desktop table) */}
       {plan.trips.length === 0 ? (
         <div className="px-5 py-12 text-center text-[13px] text-[#7c8596]">
-          No profitable trips fit this window, energy/nerve cap, cash limit, or filter set. Try widening E/N waste, raising Max. cash per trip, or toggling abroad stock.
+          No profitable trips fit this window, energy/nerve cap, cash limit, or filter set. Try lowering Min. stock on landing, widening E/N waste, raising Max. cash per trip, or toggling abroad stock.
         </div>
       ) : (
         <>

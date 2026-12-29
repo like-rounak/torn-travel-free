@@ -188,6 +188,7 @@ export const DEFAULT_PLANNER_SETTINGS: PlannerSettings = {
   preferredEndLocation: 'abroad',
   respectAbroadStock: true,
   minStockProbability: 0.75,
+  minStockOnLanding: 1000,
   allowPausesForRestock: false,
   rehabTrip: false,
   returnBefore: {

@@ -119,6 +119,7 @@ describe('mixed-bag & current-flight planner', () => {
         preferredEndLocation: 'abroad',
         enabledCountries: ['sou'],
         respectAbroadStock: true,
+        minStockOnLanding: 0,
       },
       now,
       {
@@ -161,6 +162,7 @@ describe('mixed-bag & current-flight planner', () => {
         preferredEndLocation: 'abroad',
         enabledCountries: ['sou'],
         respectAbroadStock: true,
+        minStockOnLanding: 0,
       },
       now,
     );
@@ -179,6 +181,7 @@ describe('mixed-bag & current-flight planner', () => {
         travelMethod: 'business',
         cashOnHand: 3_000_000, // Only enough cash for 4 Xanax ($3M) or 3 Xanax + cheap plushies!
         autoShiftHours: 6,
+        minStockOnLanding: 0,
       },
       now,
       {
@@ -202,7 +205,7 @@ describe('mixed-bag & current-flight planner', () => {
   it('handles returning to Torn by waiting before departing again', () => {
     const plan = generateTravelPlan(
       items,
-      { ...DEFAULT_PLANNER_SETTINGS, travelMethod: 'business', autoShiftHours: 6 },
+      { ...DEFAULT_PLANNER_SETTINGS, travelMethod: 'business', autoShiftHours: 6, minStockOnLanding: 0 },
       now,
       {
         currentTravel: {
@@ -656,6 +659,7 @@ describe('BETA two-way live trading solver', () => {
         autoShiftHours: 6,
         enabledCountries: ['uni'],
         respectAbroadStock: true,
+        minStockOnLanding: 0,
       },
       now,
       {
@@ -697,6 +701,7 @@ describe('BETA two-way live trading solver', () => {
         autoShiftHours: 6,
         enabledCountries: ['uni'],
         respectAbroadStock: true,
+        minStockOnLanding: 0,
       },
       now,
       {
@@ -916,6 +921,7 @@ describe('pause for next trip restock', () => {
         preferredEndLocation: 'abroad',
         enabledCountries: ['swi'],
         respectAbroadStock: true,
+        minStockOnLanding: 0,
         allowPausesForRestock: false,
       },
       now,
@@ -931,6 +937,7 @@ describe('pause for next trip restock', () => {
         preferredEndLocation: 'abroad',
         enabledCountries: ['swi'],
         respectAbroadStock: true,
+        minStockOnLanding: 0,
         allowPausesForRestock: true,
       },
       now,
@@ -961,6 +968,7 @@ describe('pause for next trip restock', () => {
         preferredEndLocation: 'abroad',
         enabledCountries: ['swi'],
         respectAbroadStock: true,
+        minStockOnLanding: 0,
         allowPausesForRestock: true,
       },
       now,
@@ -1050,6 +1058,7 @@ describe('Max. cash per trip (infinite vs wallet cashOnHand)', () => {
         cashOnHand: 0,
         maxCashPerTrip: null,
         respectAbroadStock: true,
+        minStockOnLanding: 0,
       },
       now,
     );
@@ -1068,6 +1077,7 @@ describe('Max. cash per trip (infinite vs wallet cashOnHand)', () => {
         cashOnHand: 5_000,
         maxCashPerTrip: null,
         respectAbroadStock: true,
+        minStockOnLanding: 0,
       },
       now,
     );
@@ -1086,6 +1096,7 @@ describe('Max. cash per trip (infinite vs wallet cashOnHand)', () => {
         cashOnHand: 5_000,
         maxCashPerTrip: null,
         respectAbroadStock: true,
+        minStockOnLanding: 0,
       },
       now,
       {
@@ -1180,6 +1191,7 @@ describe('BETA cash split (buy in Torn vs carry on flight)', () => {
         travelMethod: 'business',
         autoShiftHours: 4,
         enabledCountries: ['uni'],
+        minStockOnLanding: 0,
       },
       now,
       { foreignCatalog: mkCatalog(15_000) }, // 10 × $15K = $150K rev < $200K inbound -> fly $50K!

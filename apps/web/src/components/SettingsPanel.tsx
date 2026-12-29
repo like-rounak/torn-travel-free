@@ -156,6 +156,7 @@ export const SettingsPanel = memo(function SettingsPanel({
   // Draft values keep dragging at 60fps and prevent the plan table above from shifting mid-drag.
   const [draftCashStep, setDraftCashStep] = useState<number | null>(null);
   const [draftFlyCashStep, setDraftFlyCashStep] = useState<number | null>(null);
+  const [draftMinStock, setDraftMinStock] = useState<string | null>(null);
   const [draftEnergy, setDraftEnergy] = useState<number | null>(null);
   const [draftNerve, setDraftNerve] = useState<number | null>(null);
   const now = Date.now();
@@ -716,23 +717,61 @@ export const SettingsPanel = memo(function SettingsPanel({
             />
           </label>
           {settings.respectAbroadStock && (
-            <div className="flex items-center justify-between gap-2 pl-3 text-[12px]">
-              <span className="text-[#7c8596]" title="Minimum calibrated stock probability on arrival (±3% flight variance × OOS/drain uncertainty)">
-                Stock risk
-              </span>
-              <div className="grid grid-cols-2 rounded border border-[#20242c] bg-[#16191f] p-0.5 text-[11px]">
-                <SegBtn
-                  active={(settings.minStockProbability ?? 0.75) >= 0.7}
-                  onClick={() => onChange({ minStockProbability: 0.75 })}
+            <div className="space-y-2.5 pl-3 text-[12px]">
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="min-stock-on-landing"
+                  className="text-[#7c8596]"
+                  title="Only suggest predicted trips with at least this many items left when you land (default 1000). Set 0 for no minimum."
                 >
-                  Safe ≥75%
-                </SegBtn>
-                <SegBtn
-                  active={(settings.minStockProbability ?? 0.75) < 0.7}
-                  onClick={() => onChange({ minStockProbability: 0.5 })}
-                >
-                  Bal ≥50%
-                </SegBtn>
+                  Min. stock on landing
+                </label>
+                <input
+                  id="min-stock-on-landing"
+                  type="number"
+                  min={0}
+                  max={50000}
+                  step={50}
+                  value={draftMinStock ?? String(settings.minStockOnLanding ?? 1000)}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    setDraftMinStock(raw);
+                    if (raw.trim() === '') return;
+                    const parsed = Math.floor(Number(raw));
+                    if (Number.isFinite(parsed) && parsed >= 0) {
+                      onChange({ minStockOnLanding: Math.min(50_000, parsed) });
+                    }
+                  }}
+                  onBlur={(e) => {
+                    const raw = e.currentTarget.value.trim();
+                    setDraftMinStock(null);
+                    const parsed = raw === '' ? 0 : Math.floor(Number(raw));
+                    const nextVal = Number.isFinite(parsed) ? Math.max(0, Math.min(50_000, parsed)) : 1000;
+                    if (nextVal !== (settings.minStockOnLanding ?? 1000)) {
+                      onChange({ minStockOnLanding: nextVal });
+                    }
+                  }}
+                  className="font-mono-num w-24 rounded border border-[#20242c] bg-[#16191f] px-2 py-1 text-right text-[12px] text-[#eceef2] focus:border-[#3d4452] focus:outline-none"
+                />
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[#7c8596]" title="Minimum calibrated stock probability on arrival (±3% flight variance × OOS/drain uncertainty)">
+                  Stock risk
+                </span>
+                <div className="grid grid-cols-2 rounded border border-[#20242c] bg-[#16191f] p-0.5 text-[11px]">
+                  <SegBtn
+                    active={(settings.minStockProbability ?? 0.75) >= 0.7}
+                    onClick={() => onChange({ minStockProbability: 0.75 })}
+                  >
+                    Safe ≥75%
+                  </SegBtn>
+                  <SegBtn
+                    active={(settings.minStockProbability ?? 0.75) < 0.7}
+                    onClick={() => onChange({ minStockProbability: 0.5 })}
+                  >
+                    Bal ≥50%
+                  </SegBtn>
+                </div>
               </div>
             </div>
           )}

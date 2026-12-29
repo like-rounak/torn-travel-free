@@ -253,6 +253,8 @@ export interface PlannerSettings {
   respectAbroadStock: boolean;
   /** Minimum arrival availability probability (0..1) when respectAbroadStock is enabled. Default 0.75 (Conservative). */
   minStockProbability?: number;
+  /** Minimum predicted item count required on landing when respectAbroadStock is enabled (default 1000; 0 disables floor). */
+  minStockOnLanding?: number;
   allowPausesForRestock: boolean;
   rehabTrip: boolean;
   returnBefore: Record<ReturnBeforeKey, ReturnBeforeRule>;

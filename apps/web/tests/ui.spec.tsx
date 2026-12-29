@@ -181,6 +181,13 @@ describe('SettingsPanel UX', () => {
     await userEvent.click(enabledCb);
     expect(onChange).toHaveBeenCalledWith({ allowPausesForRestock: true });
 
+    // Min. stock on landing numeric input defaults to 1000 and allows clearing/typing
+    const minStockInput = screen.getByLabelText('Min. stock on landing');
+    expect(minStockInput).toHaveValue(1000);
+    fireEvent.change(minStockInput, { target: { value: '' } });
+    fireEvent.change(minStockInput, { target: { value: '250' } });
+    expect(onChange).toHaveBeenCalledWith({ minStockOnLanding: 250 });
+
     // Stock risk toggle (Safe ≥75% / Bal ≥50%) is shown under Respect abroad stock
     expect(screen.getByText('Stock risk')).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Bal ≥50%' }));
@@ -285,6 +292,7 @@ describe('TravelPlanView UX', () => {
       preferredEndLocation: 'abroad' as const,
       enabledCountries: ['swi' as const],
       respectAbroadStock: true,
+      minStockOnLanding: 0,
       allowPausesForRestock: true,
     };
     const plan = generateTravelPlan(SAMPLE_ITEMS, settings, NOW);
@@ -311,7 +319,7 @@ describe('TravelPlanView UX', () => {
     const onOutboundSourceChange = vi.fn();
     const onToggleCityCap = vi.fn();
     const onBlacklistOutbound = vi.fn();
-    const settings = { ...DEFAULT_PLANNER_SETTINGS, enabledCountries: ['swi' as const] };
+    const settings = { ...DEFAULT_PLANNER_SETTINGS, enabledCountries: ['swi' as const], minStockOnLanding: 0 };
     const plan = generateTravelPlan(SAMPLE_ITEMS, settings, NOW, {
       foreignCatalog: [
         {

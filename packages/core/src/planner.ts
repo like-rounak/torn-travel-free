@@ -1088,6 +1088,7 @@ function makeBagCandidates(
   isLiveSnapshot: boolean = false,
   minStockProbability: number = 0.75,
   demandProfile?: DemandHourProfileMap | null,
+  minStockOnLanding: number = 0,
 ): CountryItemCandidate[] {
   return group.map((e) => {
     if (!respectStock) {
@@ -1134,6 +1135,15 @@ function makeBagCandidates(
         evalItem: e,
         availableStock: 0,
         stockNote: `Risk: ${Math.round(dist.probability * 100)}% stock chance (below ${Math.round(minStockProbability * 100)}% threshold)`,
+      };
+    }
+
+    const predictedRemaining = Math.max(0, dist.stock - used);
+    if (minStockOnLanding > 0 && predictedRemaining < minStockOnLanding) {
+      return {
+        evalItem: e,
+        availableStock: 0,
+        stockNote: `Predicted ~${predictedRemaining.toLocaleString()} < min ${minStockOnLanding.toLocaleString()}`,
       };
     }
 
@@ -1299,6 +1309,9 @@ export function generateTravelPlan(
     ? settings.maxCashPerTrip
     : minNullable(settings.maxCashPerTrip, flyCashCap);
   const currentTripCashLimit = minNullable(settings.cashOnHand ?? settings.maxCashPerTrip, flyCashCap);
+  const minStockOnLanding = Math.max(0, Math.floor(settings.minStockOnLanding ?? 0));
+  const minProb = settings.minStockProbability ?? 0.75;
+  const demandProfile = options.demandHourProfile ?? null;
 
   const currentTravel: CurrentTravelState | null = options.currentTravel ?? null;
   // Mixed-bag optimization is reserved strictly for the current live flight/abroad trip.
@@ -1413,6 +1426,9 @@ export function generateTravelPlan(
         nowMs,
         undefined,
         isNearLanding,
+        minProb,
+        demandProfile,
+        minStockOnLanding,
       );
       const bag = solveCountryBag(cands, settings, activeCashBudget);
 
@@ -1489,7 +1505,17 @@ export function generateTravelPlan(
       const rehabOutbound = solveOutboundIfEnabled('swi', rehabCash, bctPrice, initialCityBuyLeft);
       if (rehabOutbound) initialCityBuyLeft = Math.max(0, initialCityBuyLeft - rehabOutbound.cityQtyUsed);
       const bag = solveCountryBag(
-        makeBagCandidates(rawGroup, settings.respectAbroadStock, landMs, nowMs, initialConsumed),
+        makeBagCandidates(
+          rawGroup,
+          settings.respectAbroadStock,
+          landMs,
+          nowMs,
+          initialConsumed,
+          false,
+          minProb,
+          demandProfile,
+          minStockOnLanding,
+        ),
         futureBagSettings,
         cashAfterOutbound(rehabCash, bctPrice, rehabOutbound),
       );
@@ -1635,8 +1661,6 @@ export function generateTravelPlan(
       const allowPauses = Boolean(settings.allowPausesForRestock);
       const maxPauseMin = 180;
       const beamWidth = allowPauses ? 18 : 14;
-      const minProb = settings.minStockProbability ?? 0.75;
-      const demandProfile = options.demandHourProfile ?? null;
 
       const getRestockWaitCandidates = (
         group: EvaluatedMarketItem[],
@@ -1730,7 +1754,7 @@ export function generateTravelPlan(
               const departMs = currentMs + waitMin * 60_000;
               const landMs = departMs + oneWay * 60_000;
               const bag = solveCountryBag(
-                makeBagCandidates(group, true, landMs, nowMs, node.consumed, false, minProb, demandProfile),
+                makeBagCandidates(group, true, landMs, nowMs, node.consumed, false, minProb, demandProfile, minStockOnLanding),
                 futureBagSettings,
                 bagCash,
               );
@@ -1967,7 +1991,12 @@ export function generateTravelPlan(
               status: (e.item.stock <= 0 ? 'out_of_stock' : e.item.stock <= 50 ? 'low_stock' : 'in_stock') as EvaluatedMarketItem['stockStatus'],
             }
           : predictStockDistributionAtTime(e.item, landMs, e.oneWayMinutes, nowMs, cap, options.demandHourProfile ?? null);
-        const maxStock = settings.respectAbroadStock ? dist.stock : cap;
+        const meetsMinStock =
+          !settings.respectAbroadStock ||
+          isLiveSnapshot ||
+          minStockOnLanding <= 0 ||
+          dist.stock >= minStockOnLanding;
+        const maxStock = settings.respectAbroadStock ? (meetsMinStock ? dist.stock : 0) : cap;
         const limitCash = trip.isCurrentTrip ? currentTripCashLimit : cashForAlt;
         const maxAff =
           limitCash !== null && e.buyCost > 0
