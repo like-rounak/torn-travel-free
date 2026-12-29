@@ -78,6 +78,7 @@ interface TravelPlanViewProps {
   outboundBuySource?: OutboundBuySource;
   respectCityBuyCap?: boolean;
   onOutboundSourceChange?: (src: OutboundBuySource) => void;
+  onOutboundLinkClick?: () => void;
   onToggleCityCap?: () => void;
   onToggleOption: (patch: Partial<Pick<PlannerSettings, 'showStockPrediction' | 'showAlternativeItem'>>) => void;
   onBlacklist: (itemId: number) => void;
@@ -455,6 +456,7 @@ export const TravelPlanView = memo(function TravelPlanView({
   outboundBuySource = 'best_bulk',
   respectCityBuyCap = true,
   onOutboundSourceChange,
+  onOutboundLinkClick,
   onToggleCityCap,
   onToggleOption,
   onBlacklist,
@@ -577,20 +579,26 @@ export const TravelPlanView = memo(function TravelPlanView({
         <div className="flex flex-wrap items-center gap-3 text-[12px] sm:gap-4">
           {betaMode && onOutboundSourceChange && (
             <>
-              <label className="flex items-center gap-1.5 text-[#7c8596]">
-                <span>Buy</span>
-                <select
-                  value={outboundBuySource}
-                  onChange={(e) => onOutboundSourceChange(e.target.value as OutboundBuySource)}
-                  className="rounded border border-[#282d38] bg-[#16191f] px-2 py-1 text-[12px] text-[#eceef2] focus:border-[#3d4452] focus:outline-none"
-                >
-                  {BUY_SOURCE_LABELS.map(([val, label]) => (
-                    <option key={val} value={val}>
-                      {label}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              {(settings.outboundCityOnly ?? true) ? (
+                <span className="rounded border border-[#1f3328] bg-[#101c16] px-2 py-0.5 text-[11px] font-medium text-[#86efac]">
+                  City shops only
+                </span>
+              ) : (
+                <label className="flex items-center gap-1.5 text-[#7c8596]">
+                  <span>Buy</span>
+                  <select
+                    value={outboundBuySource}
+                    onChange={(e) => onOutboundSourceChange(e.target.value as OutboundBuySource)}
+                    className="rounded border border-[#282d38] bg-[#16191f] px-2 py-1 text-[12px] text-[#eceef2] focus:border-[#3d4452] focus:outline-none"
+                  >
+                    {BUY_SOURCE_LABELS.map(([val, label]) => (
+                      <option key={val} value={val}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
               <label className="flex cursor-pointer items-center gap-1.5 text-[#9aa3b2] hover:text-[#eceef2]">
                 <input
                   type="checkbox"
@@ -820,6 +828,7 @@ export const TravelPlanView = memo(function TravelPlanView({
                                 href={tornBuyUrl(oi.itemId, oi.itemName, oi.buySource)}
                                 target="_blank"
                                 rel="noreferrer noopener"
+                                onClick={() => onOutboundLinkClick?.()}
                                 className="inline-flex items-center gap-1 text-[#eceef2] underline-offset-2 transition hover:text-[#93c5fd] hover:underline"
                               >
                                 <span>{oi.itemName}</span>
@@ -828,15 +837,22 @@ export const TravelPlanView = memo(function TravelPlanView({
                               <span className={`text-[10px] font-medium ${SHORT_BUY_SRC[oi.buySource].cls}`}>
                                 {SHORT_BUY_SRC[oi.buySource].label}
                               </span>
-                              <span className="rounded bg-[#1a1d24] px-1 py-0.5 text-[9px] text-[#7c8596]">
-                                {oi.priceIsLive ? 'live BM' : '75%'}
-                              </span>
-                              {oi.isUniqueEquip && (
+                              {oi.priceIsLive && (
+                                <span className="rounded bg-[#1a1d24] px-1 py-0.5 text-[9px] text-[#7c8596]">
+                                  live BM
+                                </span>
+                              )}
+                              {oi.cityStockVerified && oi.cityInStock !== undefined && (
+                                <span className="rounded bg-[#101c16] px-1 py-0.5 text-[9px] font-medium text-[#86efac]">
+                                  {oi.cityInStock} in shop
+                                </span>
+                              )}
+                              {oi.listingVerified !== undefined && (
                                 <span
                                   title={
                                     oi.listingVerified
                                       ? `Live Item Market listings${oi.unitPrices?.length ? `: ${oi.unitPrices.map((p) => formatMoney(p)).join(' · ')}` : ''}`
-                                      : 'Unique weapon/armor — capped to 1× without live listings (connect API key while in Torn for exact multi-unit prices)'
+                                      : 'Market listing depth unverified — capped to 1× safely (connect API key while in Torn for exact multi-unit prices)'
                                   }
                                   className={`rounded px-1 py-0.5 text-[9px] font-medium ${
                                     oi.listingVerified
@@ -844,7 +860,7 @@ export const TravelPlanView = memo(function TravelPlanView({
                                       : 'bg-[#fbbf24]/15 text-[#fbbf24]'
                                   }`}
                                 >
-                                  {oi.listingVerified ? 'live mkt' : '1× uniq'}
+                                  {oi.listingVerified ? 'live mkt' : oi.isUniqueEquip ? '1× uniq' : '1× est'}
                                 </span>
                               )}
                               {onBlacklistOutbound && (
@@ -1051,6 +1067,7 @@ export const TravelPlanView = memo(function TravelPlanView({
                                   href={tornBuyUrl(oi.itemId, oi.itemName, oi.buySource)}
                                   target="_blank"
                                   rel="noreferrer noopener"
+                                  onClick={() => onOutboundLinkClick?.()}
                                   className="inline-flex items-center gap-1 text-[#eceef2] underline-offset-2 transition hover:text-[#93c5fd] hover:underline"
                                 >
                                   <span>{oi.itemName}</span>
@@ -1059,15 +1076,22 @@ export const TravelPlanView = memo(function TravelPlanView({
                                 <span className={`text-[10px] font-medium ${SHORT_BUY_SRC[oi.buySource].cls}`}>
                                   {SHORT_BUY_SRC[oi.buySource].label}
                                 </span>
-                                <span className="rounded bg-[#1a1d24] px-1 py-0.5 text-[9px] text-[#7c8596]">
-                                  {oi.priceIsLive ? 'live BM' : '75%'}
-                                </span>
-                                {oi.isUniqueEquip && (
+                                {oi.priceIsLive && (
+                                  <span className="rounded bg-[#1a1d24] px-1 py-0.5 text-[9px] text-[#7c8596]">
+                                    live BM
+                                  </span>
+                                )}
+                                {oi.cityStockVerified && oi.cityInStock !== undefined && (
+                                  <span className="rounded bg-[#101c16] px-1 py-0.5 text-[9px] font-medium text-[#86efac]">
+                                    {oi.cityInStock} in shop
+                                  </span>
+                                )}
+                                {oi.listingVerified !== undefined && (
                                   <span
                                     title={
                                       oi.listingVerified
                                         ? `Live Item Market listings${oi.unitPrices?.length ? `: ${oi.unitPrices.map((p) => formatMoney(p)).join(' · ')}` : ''}`
-                                        : 'Unique weapon/armor — capped to 1× without live listings (connect API key while in Torn for exact multi-unit prices)'
+                                        : 'Market listing depth unverified — capped to 1× safely (connect API key while in Torn for exact multi-unit prices)'
                                     }
                                     className={`rounded px-1 py-0.5 text-[9px] font-medium ${
                                       oi.listingVerified
@@ -1075,7 +1099,7 @@ export const TravelPlanView = memo(function TravelPlanView({
                                         : 'bg-[#fbbf24]/15 text-[#fbbf24]'
                                     }`}
                                   >
-                                    {oi.listingVerified ? 'live mkt' : '1× uniq'}
+                                    {oi.listingVerified ? 'live mkt' : oi.isUniqueEquip ? '1× uniq' : '1× est'}
                                   </span>
                                 )}
                                 {onBlacklistOutbound && (

@@ -127,7 +127,7 @@ describe('SettingsPanel UX', () => {
     expect(screen.queryByLabelText('Torn buy budget')).not.toBeInTheDocument();
     expect(screen.getByLabelText('Fly with cash')).toBeInTheDocument();
 
-    // BETA: both Torn buy budget and Fly with cash are shown
+    // BETA: both Torn buy budget and Fly with cash are shown, plus City-shops-only (ON) & Include weapons (OFF)
     rerender(
       <SettingsPanel
         settings={{ ...DEFAULT_PLANNER_SETTINGS, maxCashPerTrip: 1_000_000, maxCarryFlightCash: 5_000_000 }}
@@ -139,6 +139,17 @@ describe('SettingsPanel UX', () => {
         onManualTravelChange={vi.fn()}
       />,
     );
+
+    expect(screen.getByText('Auto (Limited access)')).toBeInTheDocument();
+    const cityOnlyCb = screen.getByLabelText(/Buy in Torn City shops only/i);
+    expect(cityOnlyCb).toBeChecked();
+    await userEvent.click(cityOnlyCb);
+    expect(onChange).toHaveBeenCalledWith({ outboundCityOnly: false });
+    const weaponsCb = screen.getByLabelText(/Include weapons & armor/i);
+    expect(weaponsCb).not.toBeChecked();
+    await userEvent.click(weaponsCb);
+    expect(onChange).toHaveBeenCalledWith({ outboundIncludeWeapons: true });
+    onChange.mockClear();
 
     const slider = screen.getByLabelText('Torn buy budget slider');
     fireEvent.change(slider, { target: { value: '0' } });
@@ -390,7 +401,13 @@ describe('TravelPlanView UX', () => {
     const onOutboundSourceChange = vi.fn();
     const onToggleCityCap = vi.fn();
     const onBlacklistOutbound = vi.fn();
-    const settings = { ...DEFAULT_PLANNER_SETTINGS, enabledCountries: ['swi' as const], minStockOnLanding: 0 };
+    const settings = {
+      ...DEFAULT_PLANNER_SETTINGS,
+      enabledCountries: ['swi' as const],
+      minStockOnLanding: 0,
+      outboundCityOnly: false,
+      outboundIncludeWeapons: true,
+    };
     const plan = generateTravelPlan(SAMPLE_ITEMS, settings, NOW, {
       foreignCatalog: [
         {
@@ -441,6 +458,8 @@ describe('TravelPlanView UX', () => {
     // Bumped diagram icon (36px) + bumped list item icons (24px)
     expect(container.querySelectorAll('img[width="36"]').length).toBeGreaterThanOrEqual(1);
     expect(container.querySelectorAll('img[width="24"]').length).toBeGreaterThanOrEqual(1);
+    // No 75% outbound pill clutter
+    expect(screen.queryByText('75%')).toBeNull();
     // Outbound blacklist button
     const outBlacklistBtns = screen.getAllByLabelText('Blacklist outbound Xanax');
     expect(outBlacklistBtns.length).toBeGreaterThanOrEqual(1);
@@ -715,6 +734,10 @@ describe('TornTravelApp integration & Level 15 guards', () => {
 
     localStorage.setItem('torntravel.apiKey.v1', 'validkey123456');
     localStorage.setItem('torntravel.beta.v1', '1');
+    localStorage.setItem(
+      'torntravel.settings.v2',
+      JSON.stringify({ outboundCityOnly: false, outboundIncludeWeapons: true }),
+    );
     let marketCalls = 0;
 
     // 1. Flying state -> MUST NOT call /itemmarket
@@ -798,5 +821,92 @@ describe('TornTravelApp integration & Level 15 guards', () => {
     );
     await waitFor(() => expect(marketCalls).toBe(1));
     await waitFor(() => expect(screen.getAllByText(/live mkt/i).length).toBeGreaterThan(0));
+    expect(screen.queryByText('75%')).toBeNull();
+  });
+
+  it('simulates default City-shops-only live /v2/torn/cityshops polling and return-from-redirect refresh', async () => {
+    const trenchCatalog = [
+      {
+        country_code: 'swi' as const,
+        country_name: 'Switzerland',
+        item_id: 107,
+        item_name: 'Trench Coat',
+        category: 'other' as const,
+        shop_name: 'General Store',
+        is_black_market: false,
+        shop_buy_price: null,
+        static_sell_price: 375_000,
+        live_cost: null,
+        live_stock: null,
+        market_price: 372_318,
+        bazaar_average: 374_241,
+        lowest_price: 370_000,
+        city_buy_price: null,
+        city_buy_shop_name: null,
+        market_updated_at: null,
+        bazaar_updated_at: null,
+        catalog_updated_at: new Date(NOW).toISOString(),
+      },
+    ];
+
+    localStorage.setItem('torntravel.apiKey.v1', 'validkey123456');
+    localStorage.setItem('torntravel.beta.v1', '1');
+    let cityCalls = 0;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('/v2/torn/cityshops')) {
+        cityCalls += 1;
+        return new Response(
+          JSON.stringify({
+            cityshops: [
+              {
+                name: 'Super Store',
+                inventory: [{ id: 107, price: 350_000, in_stock: cityCalls === 1 ? 6 : 2 }],
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('selections=info')) {
+        return new Response(JSON.stringify({ access_level: 1, access_type: 'Public Only' }), { status: 200 });
+      }
+      if (url.includes('api.torn.com/user/?selections=')) {
+        return new Response(
+          JSON.stringify({
+            player_id: 100,
+            name: 'CityBuyer',
+            level: 25,
+            status: { state: 'Okay', description: 'Okay' },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    vi.spyOn(Date, 'now').mockReturnValue(NOW);
+    render(
+      <TornTravelApp
+        initialItems={SAMPLE_ITEMS}
+        initialForeignCatalog={trenchCatalog}
+        initialBctPrice={250_000}
+        initialSource="supabase"
+        initialFetchedAtIso={new Date(NOW).toISOString()}
+      />,
+    );
+
+    await waitFor(() => expect(cityCalls).toBe(1));
+    await waitFor(() => expect(screen.getAllByText('6 in shop').length).toBeGreaterThan(0));
+    expect(screen.queryByText('75%')).toBeNull();
+
+    // Clicking outbound redirect link marks pending refresh; returning to tab after >=10s forces immediate re-poll!
+    const buyLink = screen.getAllByRole('link', { name: /Trench Coat/i })[0];
+    fireEvent.click(buyLink);
+    vi.spyOn(Date, 'now').mockReturnValue(NOW + 15_000);
+    fireEvent(window, new Event('focus'));
+    await waitFor(() => expect(cityCalls).toBe(2));
+    await waitFor(() => expect(screen.getAllByText('2 in shop').length).toBeGreaterThan(0));
   });
 });

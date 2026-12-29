@@ -14,6 +14,7 @@ import {
 } from './planner.js';
 import { getOneWayFlightMinutes } from './travel.js';
 import type {
+  CityShopLiveStock,
   CountryCode,
   ForeignSellCatalogItem,
   ItemCategory,
@@ -36,7 +37,9 @@ interface OutboundCandidate {
   unitProfit: number;
   maxQty: number;
   isUniqueEquip: boolean;
-  listingVerified: boolean;
+  listingVerified?: boolean;
+  cityStockVerified?: boolean;
+  cityInStock?: number;
   unitPrices?: number[];
 }
 
@@ -209,7 +212,10 @@ function solveOutboundBag(
         totalCost,
         totalRevenue,
         profit: lineProfit,
-        ...(c.isUniqueEquip ? { isUniqueEquip: true, listingVerified: c.listingVerified } : {}),
+        ...(c.isUniqueEquip ? { isUniqueEquip: true } : {}),
+        ...(c.listingVerified !== undefined ? { listingVerified: c.listingVerified } : {}),
+        ...(c.cityStockVerified !== undefined ? { cityStockVerified: c.cityStockVerified } : {}),
+        ...(c.cityInStock !== undefined ? { cityInStock: c.cityInStock } : {}),
         ...(pickedPrices ? { unitPrices: pickedPrices } : {}),
       });
       profit += lineProfit;
@@ -266,10 +272,12 @@ export function buildOutboundByCountry(
 ): Map<CountryCode, ForeignSellCatalogItem[]> {
   const blacklisted = new Set<number>(settings.blacklistedOutboundItemIds ?? []);
   const disabledIds = new Set<number>(settings.disabledItemIds);
+  const includeWeapons = settings.outboundIncludeWeapons ?? false;
   const map = new Map<CountryCode, ForeignSellCatalogItem[]>();
   for (const f of foreignCatalog) {
     if (NON_PACKABLE_ITEM_IDS.has(f.item_id)) continue;
     if (blacklisted.has(f.item_id) || disabledIds.has(f.item_id)) continue;
+    if (!includeWeapons && f.shop_name === 'Arms Dealer') continue;
     if (!settings.enabledCategories[f.category]) continue;
     const list = map.get(f.country_code);
     if (list) list.push(f);
@@ -290,7 +298,28 @@ export function solveCountryOutbound(
   respectCityBuyCap: boolean,
   cityBuyRemaining: number = MAX_CITY_SHOP_BUY_PER_DAY,
   marketListingsByItem?: Record<number, MarketListing[]>,
+  cityShopLiveStock?: CityShopLiveStock,
 ): SolvedOutboundLeg {
+  const cityOnly = settings.outboundCityOnly ?? true;
+  const effectiveSource: OutboundBuySource = cityOnly ? 'city_buy' : outboundBuySource;
+
+  if (cityOnly && !cityShopLiveStock) {
+    const hasStaticCity = rawOut.some(
+      (e) => typeof e.city_buy_price === 'number' && e.city_buy_price > 0,
+    );
+    if (!hasStaticCity) {
+      return {
+        items: [],
+        totalQty: 0,
+        totalCost: 0,
+        totalRevenue: 0,
+        profit: 0,
+        cityQtyUsed: 0,
+        noOutboundReason: 'Connect an API key (Public) to check live City Shop stock',
+      };
+    }
+  }
+
   const candidates: OutboundCandidate[] = [];
   for (const entry of rawOut) {
     const hasLiveBm = entry.is_black_market && typeof entry.live_cost === 'number' && entry.live_cost > 0;
@@ -298,49 +327,113 @@ export function solveCountryOutbound(
     if (sellPrice <= 0) continue;
 
     const isUnique = isUniqueOutboundEquip(entry);
-    const liveListings = isUnique ? marketListingsByItem?.[entry.item_id] : undefined;
+    const liveCity = cityShopLiveStock ? cityShopLiveStock[entry.item_id] : undefined;
+    const cityPrice =
+      cityShopLiveStock !== undefined
+        ? liveCity && liveCity.inStock > 0 && liveCity.price > 0
+          ? Math.round(liveCity.price)
+          : null
+        : typeof entry.city_buy_price === 'number' && entry.city_buy_price > 0
+          ? Math.round(entry.city_buy_price)
+          : null;
+    const cityMaxQty =
+      cityShopLiveStock !== undefined
+        ? liveCity && liveCity.inStock > 0
+          ? Math.min(liveCity.inStock, MAX_FOREIGN_SELL_PER_ITEM)
+          : 0
+        : MAX_FOREIGN_SELL_PER_ITEM;
+    const cityCapLimit = respectCityBuyCap
+      ? Math.max(0, Math.min(cityBuyRemaining, MAX_CITY_SHOP_BUY_PER_DAY))
+      : MAX_FOREIGN_SELL_PER_ITEM;
+    const effectiveCityQty = Math.min(cityMaxQty, cityCapLimit);
+    const cityIsProfitable = cityPrice !== null && cityPrice < sellPrice && effectiveCityQty > 0;
 
-    // For unique weapons/armor with live Item Market listings (polled only in Torn + active tab):
-    // price and cap strictly by individual profitable listings (price < sellPrice).
-    if (isUnique && liveListings !== undefined && outboundBuySource !== 'city_buy') {
-      const cityProfitable =
-        typeof entry.city_buy_price === 'number' &&
-        entry.city_buy_price > 0 &&
-        entry.city_buy_price < sellPrice &&
-        outboundBuySource === 'best_bulk';
+    if (effectiveSource === 'city_buy') {
+      if (!cityIsProfitable || cityPrice === null) continue;
+      candidates.push({
+        entry,
+        buySource: 'city_buy',
+        buyPrice: cityPrice,
+        sellPrice,
+        priceIsLive: hasLiveBm,
+        unitProfit: sellPrice - cityPrice,
+        maxQty: effectiveCityQty,
+        isUniqueEquip: isUnique,
+        cityStockVerified: cityShopLiveStock !== undefined,
+        ...(liveCity ? { cityInStock: liveCity.inStock } : {}),
+      });
+      continue;
+    }
+
+    // Verify ALL non-city Item Market candidates (weapons, armor, Trench Coat, clothing, General Store, etc.)
+    // against live /v2/market/{id}/itemmarket listings when available so 1x-cheap items never look like 29x bulk.
+    const liveListings = marketListingsByItem?.[entry.item_id];
+    if (liveListings !== undefined && (effectiveSource === 'best_bulk' || effectiveSource === 'market_price' || effectiveSource === 'lowest_price')) {
       const unitPrices = expandProfitableUnitPrices(liveListings, sellPrice, MAX_FOREIGN_SELL_PER_ITEM);
-      if (unitPrices.length > 0 && (!cityProfitable || unitPrices[0] <= entry.city_buy_price!)) {
+      const bestLivePrice = unitPrices[0];
+      if (unitPrices.length > 0 && (!cityIsProfitable || bestLivePrice <= cityPrice!)) {
         candidates.push({
           entry,
           buySource: 'market_price',
-          buyPrice: unitPrices[0],
+          buyPrice: bestLivePrice,
           sellPrice,
           priceIsLive: hasLiveBm,
-          unitProfit: sellPrice - unitPrices[0],
+          unitProfit: sellPrice - bestLivePrice,
           maxQty: unitPrices.length,
-          isUniqueEquip: true,
+          isUniqueEquip: isUnique,
           listingVerified: true,
           unitPrices,
         });
         continue;
       }
-      if (!cityProfitable) {
-        // Live market had zero profitable listings — skip rather than trusting stale averages.
+      if (effectiveSource === 'best_bulk' && cityIsProfitable && cityPrice !== null) {
+        candidates.push({
+          entry,
+          buySource: 'city_buy',
+          buyPrice: cityPrice,
+          sellPrice,
+          priceIsLive: hasLiveBm,
+          unitProfit: sellPrice - cityPrice,
+          maxQty: effectiveCityQty,
+          isUniqueEquip: isUnique,
+          cityStockVerified: cityShopLiveStock !== undefined,
+          ...(liveCity ? { cityInStock: liveCity.inStock } : {}),
+        });
         continue;
       }
+      // Live Item Market had zero profitable listings — skip instead of trusting stale averages.
+      continue;
     }
 
-    const buy = resolveDomesticBuy(entry, outboundBuySource, respectCityBuyCap);
+    const resolvedEntry: ForeignSellCatalogItem =
+      cityShopLiveStock !== undefined ? { ...entry, city_buy_price: cityPrice } : entry;
+    const buy = resolveDomesticBuy(resolvedEntry, effectiveSource, respectCityBuyCap);
     if (!buy) continue;
     const unitProfit = sellPrice - buy.buyPrice;
     if (unitProfit <= 0) continue;
-    const cityCap =
-      buy.buySource === 'city_buy' && respectCityBuyCap
-        ? Math.max(0, cityBuyRemaining)
-        : MAX_FOREIGN_SELL_PER_ITEM;
-    // Without live listings, cap non-City-Shop unique weapons/armor strictly to 1x to avoid fake 29x profits.
-    const uniqueCap = isUnique && buy.buySource !== 'city_buy' ? 1 : MAX_FOREIGN_SELL_PER_ITEM;
-    const maxQty = Math.min(MAX_FOREIGN_SELL_PER_ITEM, buy.capQty, cityCap, uniqueCap);
+
+    if (buy.buySource === 'city_buy') {
+      if (effectiveCityQty <= 0) continue;
+      candidates.push({
+        entry,
+        buySource: 'city_buy',
+        buyPrice: buy.buyPrice,
+        sellPrice,
+        priceIsLive: hasLiveBm,
+        unitProfit,
+        maxQty: effectiveCityQty,
+        isUniqueEquip: isUnique,
+        cityStockVerified: cityShopLiveStock !== undefined,
+        ...(liveCity ? { cityInStock: liveCity.inStock } : {}),
+      });
+      continue;
+    }
+
+    // Without live listings, cap ANY market_price/lowest_price buy safely to 1x so
+    // single cheap listings (e.g. 1x Trench Coat or 1x weapon @ $372K) never display as 29x bulk.
+    const isMarketSource = buy.buySource === 'market_price' || buy.buySource === 'lowest_price';
+    const safeCap = isMarketSource ? 1 : isUnique ? 1 : MAX_FOREIGN_SELL_PER_ITEM;
+    const maxQty = Math.min(MAX_FOREIGN_SELL_PER_ITEM, buy.capQty, safeCap);
     if (maxQty <= 0) continue;
     candidates.push({
       entry,
@@ -350,8 +443,8 @@ export function solveCountryOutbound(
       priceIsLive: hasLiveBm,
       unitProfit,
       maxQty,
-      isUniqueEquip: isUnique && buy.buySource !== 'city_buy',
-      listingVerified: false,
+      isUniqueEquip: isUnique,
+      ...(isMarketSource || isUnique ? { listingVerified: false } : {}),
     });
   }
 
@@ -363,7 +456,10 @@ export function solveCountryOutbound(
       totalRevenue: 0,
       profit: 0,
       cityQtyUsed: 0,
-      noOutboundReason: 'Fly empty — no profitable outbound sales',
+      noOutboundReason:
+        cityOnly && cityShopLiveStock
+          ? 'No profitable City Shop items in stock right now'
+          : 'Fly empty — no profitable outbound sales',
     };
   }
 
@@ -498,6 +594,7 @@ export function computeTwoWayTradePlan(
           respectCityBuyCap,
           MAX_CITY_SHOP_BUY_PER_DAY,
           options.marketListingsByItem,
+          options.cityShopLiveStock,
         );
 
     const flyCashCap = settings.maxCarryFlightCash ?? null;

@@ -235,6 +235,8 @@ export const DEFAULT_PLANNER_SETTINGS: PlannerSettings = {
   cashOnHand: null,
   maxCashPerTrip: null,
   maxCarryFlightCash: null,
+  outboundCityOnly: true,
+  outboundIncludeWeapons: false,
   blacklistedItemIds: [],
   blacklistedOutboundItemIds: [],
   priceOverrides: {},
