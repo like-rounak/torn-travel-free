@@ -187,6 +187,7 @@ export const DEFAULT_PLANNER_SETTINGS: PlannerSettings = {
   autoShiftHours: 12,
   preferredEndLocation: 'abroad',
   respectAbroadStock: true,
+  allowPausesForRestock: false,
   rehabTrip: false,
   returnBefore: {
     drug: { enabled: false, leewayMinutes: 15 },

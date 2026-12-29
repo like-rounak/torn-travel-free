@@ -862,3 +862,127 @@ describe('timeline indicators, confidence calibration & active carried bag', () 
     assert.equal(t1.totalCashNeeded, 0);
   });
 });
+
+describe('pause for next trip restock', () => {
+  const now = Date.parse('2026-12-29T10:00:00.000Z');
+  const items: TravelMarketItem[] = [
+    makeItem({
+      country_code: 'swi',
+      country_name: 'Switzerland',
+      country_short_name: 'Switzerland',
+      country_tier: 2,
+      standard_min: 166,
+      airstrip_min: 116,
+      private_min: 83,
+      business_min: 50,
+      item_id: 273,
+      item_name: 'Chamois Plushie',
+      category: 'plushie',
+      stock: 500,
+      cost: 400,
+      market_price: 20_400, // $20K unit profit -> $560K/trip
+    }),
+    makeItem({
+      country_code: 'swi',
+      country_name: 'Switzerland',
+      country_short_name: 'Switzerland',
+      country_tier: 2,
+      standard_min: 166,
+      airstrip_min: 116,
+      private_min: 83,
+      business_min: 50,
+      item_id: 274,
+      item_name: 'Panda Plushie',
+      category: 'plushie',
+      stock: 0, // Out of stock right now
+      cost: 400,
+      market_price: 100_400, // $100K unit profit -> $2.8M/trip once restocked!
+      avg_drain_per_min: 2,
+      avg_restock_qty: 200,
+      avg_restock_interval_min: 180,
+      predicted_next_restock_at: new Date(now + 65 * 60_000).toISOString(), // Restocks 15m after a 50m flight departing now
+    }),
+  ];
+
+  it('pauses in Torn to catch a higher-profit restock only when allowPausesForRestock is enabled', () => {
+    const withoutPause = generateTravelPlan(
+      items,
+      {
+        ...DEFAULT_PLANNER_SETTINGS,
+        capacity: 28,
+        bagMode: 'single',
+        travelMethod: 'business',
+        autoShiftHours: 2,
+        preferredEndLocation: 'abroad',
+        enabledCountries: ['swi'],
+        respectAbroadStock: true,
+        allowPausesForRestock: false,
+      },
+      now,
+    );
+    const withPause = generateTravelPlan(
+      items,
+      {
+        ...DEFAULT_PLANNER_SETTINGS,
+        capacity: 28,
+        bagMode: 'single',
+        travelMethod: 'business',
+        autoShiftHours: 2,
+        preferredEndLocation: 'abroad',
+        enabledCountries: ['swi'],
+        respectAbroadStock: true,
+        allowPausesForRestock: true,
+      },
+      now,
+    );
+
+    // Without pause: leaves immediately for Chamois ($560K)
+    assert.equal(withoutPause.trips[0]?.items[0]?.itemId, 273);
+    assert.equal(withoutPause.trips[0]?.waitMinutes ?? 0, 0);
+
+    // With pause: waits 15m in Torn, lands right on Panda restock ($2.8M > $560K)
+    assert.equal(withPause.trips[0]?.items[0]?.itemId, 274);
+    assert.equal(withPause.trips[0]?.waitMinutes, 15);
+    assert.equal(withPause.trips[0]?.departAt, new Date(now + 15 * 60_000).toISOString());
+    assert.ok(withPause.summary.totalProfit > withoutPause.summary.totalProfit);
+    assert.match(withPause.trips[0]?.note ?? '', /Wait 15m for restock/);
+  });
+
+  it('does not pause when waiting cannot increase profit or respectAbroadStock is off', () => {
+    const tightWindow = generateTravelPlan(
+      items,
+      {
+        ...DEFAULT_PLANNER_SETTINGS,
+        capacity: 28,
+        bagMode: 'single',
+        travelMethod: 'business',
+        autoShiftHours: 1, // 60m horizon -> waiting 15m + 50m flight = 65m (does not fit!)
+        preferredEndLocation: 'abroad',
+        enabledCountries: ['swi'],
+        respectAbroadStock: true,
+        allowPausesForRestock: true,
+      },
+      now,
+    );
+    assert.equal(tightWindow.trips[0]?.items[0]?.itemId, 273);
+    assert.equal(tightWindow.trips[0]?.waitMinutes ?? 0, 0);
+
+    const ignoreStock = generateTravelPlan(
+      items,
+      {
+        ...DEFAULT_PLANNER_SETTINGS,
+        capacity: 28,
+        bagMode: 'single',
+        travelMethod: 'business',
+        autoShiftHours: 2,
+        preferredEndLocation: 'abroad',
+        enabledCountries: ['swi'],
+        respectAbroadStock: false,
+        allowPausesForRestock: true,
+      },
+      now,
+    );
+    assert.equal(ignoreStock.trips[0]?.items[0]?.itemId, 274);
+    assert.equal(ignoreStock.trips[0]?.waitMinutes ?? 0, 0);
+  });
+});
