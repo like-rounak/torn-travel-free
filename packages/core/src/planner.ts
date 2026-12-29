@@ -492,7 +492,8 @@ export function evaluateMarketItems(
   const enabledCountries = new Set<CountryCode>(settings.enabledCountries);
   const blacklisted = new Set<number>(settings.blacklistedItemIds);
   const disabledIds = new Set<number>(settings.disabledItemIds);
-  const cashLimit = settings.maxCashPerTrip ?? settings.cashOnHand;
+  // maxCashPerTrip === null means ∞ (unlimited per trip); never fall back to current wallet cash.
+  const cashLimit = settings.maxCashPerTrip;
 
   const evaluated: EvaluatedMarketItem[] = items.map((item) => {
     const override = settings.priceOverrides[item.item_id];
@@ -996,9 +997,9 @@ export function generateTravelPlan(
     return Math.max(0, cashBudget - tripBct - outbound.totalCost + outbound.totalRevenue);
   };
 
-  // For Torn trips after the current flight, prefer maxCashPerTrip; fall back to cashOnHand if set.
-  const regularCashLimit = settings.maxCashPerTrip ?? settings.cashOnHand;
-  // For the active/in-flight/abroad trip, carrying cash is strictly what you have on hand!
+  // For Torn trips (departing from Torn), maxCashPerTrip === null genuinely means ∞ (unlimited).
+  // Only an already active airborne/abroad leg is restricted by live wallet cashOnHand.
+  const regularCashLimit = settings.maxCashPerTrip;
   const currentTripCashLimit = settings.cashOnHand ?? settings.maxCashPerTrip;
 
   const currentTravel: CurrentTravelState | null = options.currentTravel ?? null;
@@ -1183,7 +1184,7 @@ export function generateTravelPlan(
           Boolean(settings.enabledCategories[e.item.category]) &&
           !settings.disabledItemIds.includes(e.item.item_id),
       );
-      const rehabCash = trips.length === 0 ? currentTripCashLimit : regularCashLimit;
+      const rehabCash = regularCashLimit;
       const rehabOutbound = solveOutboundIfEnabled('swi', rehabCash, bctPrice, initialCityBuyLeft);
       if (rehabOutbound) initialCityBuyLeft = Math.max(0, initialCityBuyLeft - rehabOutbound.cityQtyUsed);
       const bag = solveCountryBag(
