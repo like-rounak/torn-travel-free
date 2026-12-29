@@ -427,7 +427,10 @@ export const TravelPlanView = memo(function TravelPlanView({
               : 'Empty';
         const tag = t.isCurrentTrip ? '[NOW] ' : t.isRehab ? '[REHAB] ' : '';
         const waitText = t.waitMinutes && t.waitMinutes > 0 ? `[WAIT ${formatDurationShort(t.waitMinutes)}] ` : '';
-        return `${t.tripNumber}. ${tag}${waitText}${t.countryName} — ${outText}${itemsText} | ${formatClock(t.departAt, settings.timeDisplay, settings.clockFormat)} → ${formatClock(t.returnAt ?? t.landAbroadAt, settings.timeDisplay, settings.clockFormat)} | carry ${formatMoney(t.totalCashNeeded)} | ${formatMoney(t.profit)}`;
+        const cashText = betaMode
+          ? `fly ${formatMoney(t.carryFlightCash ?? t.totalCashNeeded)}${(t.buyHereCash ?? 0) > 0 ? ` · here ${formatMoney(t.buyHereCash!)}` : ''}`
+          : `carry ${formatMoney(t.totalCashNeeded)}`;
+        return `${t.tripNumber}. ${tag}${waitText}${t.countryName} — ${outText}${itemsText} | ${formatClock(t.departAt, settings.timeDisplay, settings.clockFormat)} → ${formatClock(t.returnAt ?? t.landAbroadAt, settings.timeDisplay, settings.clockFormat)} | ${cashText} | ${formatMoney(t.profit)}`;
       }),
     ];
     await navigator.clipboard.writeText(lines.join('\n'));
@@ -450,6 +453,7 @@ export const TravelPlanView = memo(function TravelPlanView({
       'Return',
       'PredStockOnLanding',
       'BctCost',
+      ...(betaMode ? ['BuyHereCash', 'CarryFlightCash'] : []),
       'CashNeeded',
       'NetProfit',
       'ROI%',
@@ -472,6 +476,7 @@ export const TravelPlanView = memo(function TravelPlanView({
       t.returnAt ?? '',
       t.predictedStockOnLanding ?? '',
       t.bctCost,
+      ...(betaMode ? [t.buyHereCash ?? 0, t.carryFlightCash ?? t.totalCashNeeded] : []),
       t.totalCashNeeded,
       t.profit,
       t.roiPercent.toFixed(1),
@@ -677,9 +682,30 @@ export const TravelPlanView = memo(function TravelPlanView({
                     {formatClock(trip.returnAt ?? trip.landAbroadAt, settings.timeDisplay, settings.clockFormat)} ·{' '}
                     {formatDurationShort(trip.durationMinutes)}
                   </span>
-                  <span className={`font-mono-num ${cashGradeClass(trip.totalCashNeeded, trip.isCurrentTrip)}`}>
-                    {trip.totalCashNeeded > 0 ? formatMoney(trip.totalCashNeeded) : '—'}
-                  </span>
+                  {betaMode ? (
+                    trip.currentPhase === 'returning' ? (
+                      <span className="font-mono-num text-[#7c8596]">—</span>
+                    ) : (
+                      <span className="font-mono-num flex items-center gap-1.5">
+                        <span
+                          className={
+                            (trip.carryFlightCash ?? trip.totalCashNeeded) === 0
+                              ? 'font-medium text-[#4ade80]'
+                              : cashGradeClass(trip.carryFlightCash ?? trip.totalCashNeeded, trip.isCurrentTrip)
+                          }
+                        >
+                          Fly {formatMoney(trip.carryFlightCash ?? trip.totalCashNeeded)}
+                        </span>
+                        {(trip.buyHereCash ?? 0) > 0 && (
+                          <span className="text-[#9aa3b2]">· Here {formatMoney(trip.buyHereCash!)}</span>
+                        )}
+                      </span>
+                    )
+                  ) : (
+                    <span className={`font-mono-num ${cashGradeClass(trip.totalCashNeeded, trip.isCurrentTrip)}`}>
+                      {trip.totalCashNeeded > 0 ? formatMoney(trip.totalCashNeeded) : '—'}
+                    </span>
+                  )}
                 </div>
                 {betaMode && (
                   <div className="mb-1 flex flex-col gap-0.5 pl-4 text-[12px]">
@@ -979,11 +1005,52 @@ export const TravelPlanView = memo(function TravelPlanView({
                     )}
                   </td>
                   <td className="font-mono-num px-3 py-3 text-right align-top whitespace-nowrap">
-                    <div className={cashGradeClass(trip.totalCashNeeded, trip.isCurrentTrip)}>
-                      {trip.totalCashNeeded > 0 ? formatMoney(trip.totalCashNeeded) : '—'}
-                    </div>
-                    {trip.bctCost > 0 && (
-                      <div className="mt-0.5 text-[11px] text-[#7c8596]">incl. BCT {formatMoney(trip.bctCost)}</div>
+                    {betaMode ? (
+                      trip.currentPhase === 'returning' ? (
+                        <span className="text-[#7c8596]">—</span>
+                      ) : (
+                        <>
+                          <div
+                            title={
+                              (trip.carryFlightCash ?? trip.totalCashNeeded) === 0
+                                ? `Carry $0 on flight — outbound/bag sale (${formatMoney(trip.currentCarryRevenue ?? trip.outboundRevenue ?? 0)}) covers return load (${formatMoney(trip.inboundCost ?? 0)})`
+                                : `Carry on flight: ${formatMoney(trip.carryFlightCash ?? trip.totalCashNeeded)} (return load ${formatMoney(trip.inboundCost ?? 0)} − sale proceeds ${formatMoney(trip.currentCarryRevenue ?? trip.outboundRevenue ?? 0)})`
+                            }
+                            className={
+                              (trip.carryFlightCash ?? trip.totalCashNeeded) === 0
+                                ? 'font-medium text-[#4ade80]'
+                                : cashGradeClass(trip.carryFlightCash ?? trip.totalCashNeeded, trip.isCurrentTrip)
+                            }
+                          >
+                            Fly {formatMoney(trip.carryFlightCash ?? trip.totalCashNeeded)}
+                          </div>
+                          {(trip.buyHereCash ?? 0) > 0 && (
+                            <div
+                              title={`Spend in Torn before departing (outbound buys${trip.bctCost > 0 ? ` + BCT ${formatMoney(trip.bctCost)}` : ''})`}
+                              className="mt-0.5 text-[11px] text-[#9aa3b2]"
+                            >
+                              Here {formatMoney(trip.buyHereCash!)}
+                            </div>
+                          )}
+                          {trip.isCurrentTrip && (trip.currentCarryRevenue ?? 0) > 0 && (
+                            <div className="mt-0.5 text-[11px] text-[#4ade80]/80">
+                              Bag +{formatMoney(trip.currentCarryRevenue!)}
+                            </div>
+                          )}
+                          {trip.bctCost > 0 && (trip.buyHereCash ?? 0) <= trip.bctCost && (
+                            <div className="mt-0.5 text-[11px] text-[#7c8596]">incl. BCT {formatMoney(trip.bctCost)}</div>
+                          )}
+                        </>
+                      )
+                    ) : (
+                      <>
+                        <div className={cashGradeClass(trip.totalCashNeeded, trip.isCurrentTrip)}>
+                          {trip.totalCashNeeded > 0 ? formatMoney(trip.totalCashNeeded) : '—'}
+                        </div>
+                        {trip.bctCost > 0 && (
+                          <div className="mt-0.5 text-[11px] text-[#7c8596]">incl. BCT {formatMoney(trip.bctCost)}</div>
+                        )}
+                      </>
                     )}
                   </td>
                   <td className="font-mono-num px-5 py-3 text-right align-top whitespace-nowrap">

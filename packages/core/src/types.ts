@@ -315,7 +315,12 @@ export interface PlannedTrip {
   outboundRevenue?: number;
   outboundProfit?: number;
   noOutboundReason?: string | null;
+  inboundCost?: number;
   inboundProfit?: number;
+  /** Cash spent in Torn before departing (outbound buys + BCT; BETA). */
+  buyHereCash?: number;
+  /** Cash to carry on the flight / keep on hand abroad after outbound sale proceeds (can be 0; BETA). */
+  carryFlightCash?: number;
   /** Live sellback valuation of items currently in the player's travel bag for the active trip (BETA). */
   currentCarryItems?: CarriedItemSaleValue[];
   currentCarryRevenue?: number;
