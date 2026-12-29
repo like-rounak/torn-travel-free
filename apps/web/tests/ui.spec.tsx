@@ -250,9 +250,28 @@ describe('SettingsPanel UX', () => {
     await userEvent.click(screen.getByRole('button', { name: /^Apply$/i }));
     await waitFor(() => expect(screen.queryByText(/Settings imported/i)).not.toBeInTheDocument());
 
-    // Departure custom, bag/tax/rehab/mailing toggles
+    // Custom departure uses time-only inputs (no date picker) and rolls overnight windows to +1d
     await userEvent.click(screen.getByRole('button', { name: 'Custom' }));
     expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ departureMode: 'custom' }));
+    const customView = render(
+      <SettingsPanel
+        settings={{ ...DEFAULT_PLANNER_SETTINGS, departureMode: 'custom', startTimeIso: new Date(NOW).toISOString(), endTimeIso: new Date(NOW + 8 * 3600_000).toISOString() }}
+        onChange={onChange}
+        bctPrice={250_000}
+        connected={false}
+        manualTravel={{ status: 'in_torn', countryCode: null, countryName: null, timeLeftMinutes: 0, arrivesAtIso: null }}
+        onManualTravelChange={onManual}
+      />,
+    );
+    const startTime = screen.getByLabelText('Custom start time');
+    const endTime = screen.getByLabelText('Custom end time');
+    expect(startTime).toHaveAttribute('type', 'time');
+    expect(endTime).toHaveAttribute('type', 'time');
+    expect(document.querySelector('input[type="datetime-local"]')).toBeNull();
+    fireEvent.change(startTime, { target: { value: '22:00' } });
+    fireEvent.change(endTime, { target: { value: '06:00' } });
+    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ startTimeIso: expect.any(String), endTimeIso: expect.any(String) }));
+    customView.unmount();
     const tornBtns = screen.getAllByRole('button', { name: 'Torn' });
     await userEvent.click(tornBtns[tornBtns.length - 1]);
     expect(onChange).toHaveBeenCalledWith({ preferredEndLocation: 'torn' });
@@ -361,8 +380,12 @@ describe('TravelPlanView UX', () => {
       />,
     );
 
-    // Active flight logo rendered inside Optimal Travel Plan header
-    expect(screen.getByLabelText('In flight')).toBeInTheDocument();
+    // Active flight logo replaces the start green circle on the timeline rail (NOT beside the h1 heading)
+    const headingWrap = screen.getByRole('heading', { name: 'Optimal Travel Plan' }).parentElement!;
+    expect(headingWrap.querySelector('[aria-label="In flight"]')).toBeNull();
+    const timelinePlane = screen.getByLabelText('In flight');
+    expect(timelinePlane).toBeInTheDocument();
+    expect(timelinePlane.className).toContain('-left-2.5');
     // Bumped diagram icon (36px) + list item icons (18px)
     expect(container.querySelectorAll('img[width="36"]').length).toBeGreaterThanOrEqual(1);
     expect(container.querySelectorAll('img[width="18"]').length).toBeGreaterThanOrEqual(1);

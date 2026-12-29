@@ -31,7 +31,7 @@ import {
   type TornKeyTier,
   type TravelMethod,
 } from '@torn-travel/core';
-import { formatDurationShort, formatMoney, toLocalDateTimeInput } from '@/lib/format';
+import { formatDurationShort, formatMoney, resolveTimeOnlyWindow, toLocalTimeInput } from '@/lib/format';
 import { decodeSettingsCode, encodeSettingsCode } from '@/lib/settings-codec';
 import { trackEvent } from '@/lib/telemetry';
 import { CountryFlag } from './CountryFlag';
@@ -633,22 +633,44 @@ export const SettingsPanel = memo(function SettingsPanel({
             </div>
           </div>
 
-          {settings.departureMode === 'custom' ? (
-            <div className="grid grid-cols-1 gap-2">
-              <input
-                type="datetime-local"
-                value={toLocalDateTimeInput(settings.startTimeIso, now)}
-                onChange={(e) => e.target.value && onChange({ startTimeIso: new Date(e.target.value).toISOString() })}
-                className="w-full rounded border border-[#20242c] bg-[#16191f] px-2.5 py-1.5 text-[13px] text-[#eceef2]"
-              />
-              <input
-                type="datetime-local"
-                value={toLocalDateTimeInput(settings.endTimeIso, now + settings.autoShiftHours * 3600_000)}
-                onChange={(e) => e.target.value && onChange({ endTimeIso: new Date(e.target.value).toISOString() })}
-                className="w-full rounded border border-[#20242c] bg-[#16191f] px-2.5 py-1.5 text-[13px] text-[#eceef2]"
-              />
-            </div>
-          ) : (
+          {settings.departureMode === 'custom' ? (() => {
+            const startVal = toLocalTimeInput(settings.startTimeIso, now);
+            const endVal = toLocalTimeInput(settings.endTimeIso, now + settings.autoShiftHours * 3600_000);
+            const isOvernight = Boolean(startVal && endVal && endVal <= startVal);
+            return (
+              <div className="grid grid-cols-2 gap-2">
+                <label>
+                  <span className="mb-1 block text-[12px] text-[#7c8596]">Start</span>
+                  <input
+                    type="time"
+                    aria-label="Custom start time"
+                    value={startVal}
+                    onChange={(e) => {
+                      const next = resolveTimeOnlyWindow(e.target.value, endVal, now);
+                      if (next) onChange({ startTimeIso: next.startTimeIso, endTimeIso: next.endTimeIso });
+                    }}
+                    className="font-mono-num w-full rounded border border-[#20242c] bg-[#16191f] px-2.5 py-1.5 text-[13px] text-[#eceef2] focus:border-[#3d4452] focus:outline-none"
+                  />
+                </label>
+                <label>
+                  <span className="mb-1 flex items-center justify-between text-[12px] text-[#7c8596]">
+                    <span>End</span>
+                    {isOvernight && <span className="font-mono-num text-[10px] text-[#677080]">+1d</span>}
+                  </span>
+                  <input
+                    type="time"
+                    aria-label="Custom end time"
+                    value={endVal}
+                    onChange={(e) => {
+                      const next = resolveTimeOnlyWindow(startVal, e.target.value, now);
+                      if (next) onChange({ startTimeIso: next.startTimeIso, endTimeIso: next.endTimeIso });
+                    }}
+                    className="font-mono-num w-full rounded border border-[#20242c] bg-[#16191f] px-2.5 py-1.5 text-[13px] text-[#eceef2] focus:border-[#3d4452] focus:outline-none"
+                  />
+                </label>
+              </div>
+            );
+          })() : (
             <div className="grid grid-cols-2 gap-2">
               <label>
                 <span className="mb-1 block text-[12px] text-[#7c8596]">Horizon (hrs)</span>
