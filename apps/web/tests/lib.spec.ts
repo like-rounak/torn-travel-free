@@ -13,7 +13,7 @@ import {
   toLocalTimeInput,
 } from '@/lib/format';
 import { decodeSettingsCode, encodeSettingsCode } from '@/lib/settings-codec';
-import { TornApiError, fetchTornUserSnapshotClient, maskApiKey } from '@/lib/torn-client';
+import { TornApiError, fetchItemMarketListingsClient, fetchTornUserSnapshotClient, maskApiKey } from '@/lib/torn-client';
 import { GET as getMarketRoute } from '@/app/api/market/route';
 import { loadMarketFeed } from '@/lib/market-feed';
 
@@ -350,5 +350,52 @@ describe('market-feed & /api/market route', () => {
     });
     expect(tel.loadPendingTripIntent()).toBeNull();
     vi.unstubAllGlobals();
+  });
+
+  it('parses Torn v2 itemmarket listings (object & array shapes) sorted ascending and throws on API errors', async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        jsonRes({
+          itemmarket: {
+            listings: [
+              { price: 2950, amount: 1 },
+              { price: 0, amount: 5 },
+              { price: 2500, amount: 1 },
+            ],
+          },
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonRes({
+          itemmarket: [
+            { cost: 3400, quantity: 2 },
+            { cost: 3100, quantity: 1 },
+          ],
+        }),
+      )
+      .mockResolvedValueOnce(jsonRes({ error: { code: 5, error: 'Too many requests' } }));
+
+    const v2 = await fetchItemMarketListingsClient('validkey1234', 8);
+    expect(v2).toEqual([
+      { price: 2500, amount: 1 },
+      { price: 2950, amount: 1 },
+    ]);
+    expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringContaining('/market/8/itemmarket?limit=30&key=validkey1234'),
+      expect.anything(),
+    );
+
+    const arr = await fetchItemMarketListingsClient('validkey1234', 8);
+    expect(arr).toEqual([
+      { price: 3100, amount: 1 },
+      { price: 3400, amount: 2 },
+    ]);
+
+    await expect(fetchItemMarketListingsClient('validkey1234', 8)).rejects.toMatchObject({
+      code: 5,
+      rateLimited: true,
+    });
+    expect(await fetchItemMarketListingsClient('validkey1234', 0)).toEqual([]);
   });
 });

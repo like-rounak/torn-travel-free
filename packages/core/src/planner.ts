@@ -1288,6 +1288,7 @@ export function generateTravelPlan(
       cashBudget !== null ? Math.max(0, cashBudget - tripBct) : null,
       respectCityBuyCap,
       cityLeft,
+      options.marketListingsByItem,
     );
   };
 

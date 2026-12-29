@@ -687,4 +687,116 @@ describe('TornTravelApp integration & Level 15 guards', () => {
     await waitFor(() => expect(screen.getByDisplayValue('33')).toBeInTheDocument());
     expect(screen.getByAltText('Veteran')).toHaveAttribute('src', 'https://profileimages.torn.com/3815420-test.png');
   });
+
+  it('polls Torn itemmarket for unique weapons/armor ONLY in BETA + in_torn + active tab (never when flying)', async () => {
+    const axeCatalog = [
+      {
+        country_code: 'swi' as const,
+        country_name: 'Switzerland',
+        item_id: 8,
+        item_name: 'Axe',
+        category: 'other' as const,
+        shop_name: 'Arms Dealer',
+        is_black_market: false,
+        shop_buy_price: 4_200,
+        static_sell_price: 3_150,
+        live_cost: null,
+        live_stock: null,
+        market_price: 2_600,
+        bazaar_average: 2_700,
+        lowest_price: 2_500,
+        city_buy_price: null,
+        city_buy_shop_name: null,
+        market_updated_at: null,
+        bazaar_updated_at: null,
+        catalog_updated_at: new Date(NOW).toISOString(),
+      },
+    ];
+
+    localStorage.setItem('torntravel.apiKey.v1', 'validkey123456');
+    localStorage.setItem('torntravel.beta.v1', '1');
+    let marketCalls = 0;
+
+    // 1. Flying state -> MUST NOT call /itemmarket
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('/itemmarket')) {
+        marketCalls += 1;
+        return new Response(
+          JSON.stringify({ itemmarket: { listings: [{ price: 2500, amount: 1 }, { price: 2900, amount: 1 }] } }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('selections=info')) {
+        return new Response(JSON.stringify({ access_level: 2, access_type: 'Minimal Access' }), { status: 200 });
+      }
+      if (url.includes('api.torn.com/user/?selections=')) {
+        return new Response(
+          JSON.stringify({
+            player_id: 100,
+            name: 'Flyer',
+            level: 25,
+            status: { state: 'Traveling', description: 'Traveling to Switzerland' },
+            travel: { destination: 'Switzerland', time_left: 600, timestamp: Math.floor(Date.now() / 1000) + 600 },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    const { unmount } = render(
+      <TornTravelApp
+        initialItems={SAMPLE_ITEMS}
+        initialForeignCatalog={axeCatalog}
+        initialBctPrice={250_000}
+        initialSource="supabase"
+        initialFetchedAtIso={new Date(NOW).toISOString()}
+      />,
+    );
+    await waitFor(() => expect(screen.getAllByText(/1× uniq/i).length).toBeGreaterThan(0));
+    expect(marketCalls).toBe(0);
+    unmount();
+
+    // 2. In Torn state -> MUST poll /itemmarket and upgrade badge to live mkt
+    vi.restoreAllMocks();
+    marketCalls = 0;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('/itemmarket')) {
+        marketCalls += 1;
+        return new Response(
+          JSON.stringify({ itemmarket: { listings: [{ price: 2500, amount: 1 }, { price: 2900, amount: 1 }] } }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('selections=info')) {
+        return new Response(JSON.stringify({ access_level: 2, access_type: 'Minimal Access' }), { status: 200 });
+      }
+      if (url.includes('api.torn.com/user/?selections=')) {
+        return new Response(
+          JSON.stringify({
+            player_id: 100,
+            name: 'HomePlayer',
+            level: 25,
+            status: { state: 'Okay', description: 'Okay' },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    render(
+      <TornTravelApp
+        initialItems={SAMPLE_ITEMS}
+        initialForeignCatalog={axeCatalog}
+        initialBctPrice={250_000}
+        initialSource="supabase"
+        initialFetchedAtIso={new Date(NOW).toISOString()}
+      />,
+    );
+    await waitFor(() => expect(marketCalls).toBe(1));
+    await waitFor(() => expect(screen.getAllByText(/live mkt/i).length).toBeGreaterThan(0));
+  });
 });

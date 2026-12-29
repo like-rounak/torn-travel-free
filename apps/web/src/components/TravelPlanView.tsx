@@ -831,6 +831,22 @@ export const TravelPlanView = memo(function TravelPlanView({
                               <span className="rounded bg-[#1a1d24] px-1 py-0.5 text-[9px] text-[#7c8596]">
                                 {oi.priceIsLive ? 'live BM' : '75%'}
                               </span>
+                              {oi.isUniqueEquip && (
+                                <span
+                                  title={
+                                    oi.listingVerified
+                                      ? `Live Item Market listings${oi.unitPrices?.length ? `: ${oi.unitPrices.map((p) => formatMoney(p)).join(' · ')}` : ''}`
+                                      : 'Unique weapon/armor — capped to 1× without live listings (connect API key while in Torn for exact multi-unit prices)'
+                                  }
+                                  className={`rounded px-1 py-0.5 text-[9px] font-medium ${
+                                    oi.listingVerified
+                                      ? 'bg-[#38bdf8]/15 text-[#38bdf8]'
+                                      : 'bg-[#fbbf24]/15 text-[#fbbf24]'
+                                  }`}
+                                >
+                                  {oi.listingVerified ? 'live mkt' : '1× uniq'}
+                                </span>
+                              )}
                               {onBlacklistOutbound && (
                                 <button
                                   type="button"
@@ -1046,6 +1062,22 @@ export const TravelPlanView = memo(function TravelPlanView({
                                 <span className="rounded bg-[#1a1d24] px-1 py-0.5 text-[9px] text-[#7c8596]">
                                   {oi.priceIsLive ? 'live BM' : '75%'}
                                 </span>
+                                {oi.isUniqueEquip && (
+                                  <span
+                                    title={
+                                      oi.listingVerified
+                                        ? `Live Item Market listings${oi.unitPrices?.length ? `: ${oi.unitPrices.map((p) => formatMoney(p)).join(' · ')}` : ''}`
+                                        : 'Unique weapon/armor — capped to 1× without live listings (connect API key while in Torn for exact multi-unit prices)'
+                                    }
+                                    className={`rounded px-1 py-0.5 text-[9px] font-medium ${
+                                      oi.listingVerified
+                                        ? 'bg-[#38bdf8]/15 text-[#38bdf8]'
+                                        : 'bg-[#fbbf24]/15 text-[#fbbf24]'
+                                    }`}
+                                  >
+                                    {oi.listingVerified ? 'live mkt' : '1× uniq'}
+                                  </span>
+                                )}
                                 {onBlacklistOutbound && (
                                   <button
                                     type="button"

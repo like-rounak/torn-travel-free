@@ -446,6 +446,11 @@ export interface UserTravelStatus {
   checkedAtIso: string;
 }
 
+export interface MarketListing {
+  price: number;
+  amount: number;
+}
+
 export interface PlannerOptions {
   currentTravel?: CurrentTravelState | null;
   bctPrice?: number;
@@ -458,6 +463,8 @@ export interface PlannerOptions {
   respectCityBuyCap?: boolean;
   /** In-memory carried bag items for valuing what the player can sell abroad on Trip #1 (BETA). */
   carriedBagItems?: CarriedBagItem[];
+  /** Live per-listing Torn market prices for unique outbound weapons/armor (fetched only in Torn + active tab). */
+  marketListingsByItem?: Record<number, MarketListing[]>;
 }
 
 export type OutboundBuySource =
@@ -503,6 +510,12 @@ export interface OutboundBagItem {
   totalCost: number;
   totalRevenue: number;
   profit: number;
+  /** True when item is a unique weapon/armor (individually priced per listing on Item Market). */
+  isUniqueEquip?: boolean;
+  /** True when unique weapon/armor quantity/prices came from live Torn v2 market listings. */
+  listingVerified?: boolean;
+  /** Exact per-unit listing prices summed into totalCost (when verified live unique weapon/armor). */
+  unitPrices?: number[];
 }
 
 export interface TwoWayTripOption {
@@ -537,6 +550,7 @@ export interface TwoWayOptions {
   currentTravel?: CurrentTravelState | null;
   bctPrice?: number;
   timing?: PlayerTimingState | null;
+  marketListingsByItem?: Record<number, MarketListing[]>;
 }
 
 export interface TwoWayPlanResult {
