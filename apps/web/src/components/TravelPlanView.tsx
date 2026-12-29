@@ -12,6 +12,7 @@ import {
   Flag,
   Flame,
   Pill,
+  Plane,
   ShieldAlert,
   Syringe,
   Users,
@@ -75,6 +76,25 @@ interface TravelPlanViewProps {
   onToggleCityCap?: () => void;
   onToggleOption: (patch: Partial<Pick<PlannerSettings, 'showStockPrediction' | 'showAlternativeItem'>>) => void;
   onBlacklist: (itemId: number) => void;
+  onBlacklistOutbound?: (itemId: number) => void;
+}
+
+function ItemIcon({ itemId, size = 18, className = '' }: { itemId: number; size?: number; className?: string }) {
+  return (
+    <img
+      src={tornItemImageUrl(itemId)}
+      alt=""
+      width={size}
+      height={size}
+      loading="lazy"
+      decoding="async"
+      style={{ width: size, height: size }}
+      className={`shrink-0 object-contain ${className}`}
+      onError={(ev) => {
+        (ev.currentTarget as HTMLImageElement).style.display = 'none';
+      }}
+    />
+  );
 }
 
 /**
@@ -286,18 +306,7 @@ function PredictionTimeline({
                     {formatClock(trip.landAbroadAt ?? trip.departAt, settings.timeDisplay, settings.clockFormat)}
                   </div>
                   {primaryId && (
-                    <img
-                      src={tornItemImageUrl(primaryId)}
-                      alt=""
-                      width={24}
-                      height={24}
-                      className="mt-0.5 h-6 w-6 object-contain"
-                      loading="lazy"
-                      decoding="async"
-                      onError={(ev) => {
-                        (ev.currentTarget as HTMLImageElement).style.display = 'none';
-                      }}
-                    />
+                    <ItemIcon itemId={primaryId} size={36} className="mt-1" />
                   )}
                   <div className="font-mono-num text-[11px] font-medium text-[#4ade80]">
                     +{formatMoney(trip.profit)}
@@ -352,15 +361,7 @@ function PredictionTimeline({
                     <div className="mx-auto mb-0.5 flex h-4 w-4 items-center justify-center rounded-full border border-[#282d38] text-[#7c8596]">
                       <ArrowDownUp className="h-2.5 w-2.5" />
                     </div>
-                    <img
-                      src={tornItemImageUrl(trip.alternativeItem.itemId)}
-                      alt=""
-                      className="mx-auto h-5 w-5 object-contain opacity-90"
-                      loading="lazy"
-                      onError={(ev) => {
-                        (ev.currentTarget as HTMLImageElement).style.display = 'none';
-                      }}
-                    />
+                    <ItemIcon itemId={trip.alternativeItem.itemId} size={28} className="mx-auto opacity-95" />
                     <div className="font-mono-num text-[10px] text-[#4ade80]/90">
                       +{formatMoney(trip.alternativeItem.profit)}
                     </div>
@@ -397,8 +398,8 @@ function PredictionTimeline({
           <div
             style={{
               height:
-                (settings.showStockPrediction ? 142 : 88) +
-                (settings.showAlternativeItem ? (settings.showStockPrediction ? 118 : 76) : 0),
+                (settings.showStockPrediction ? 158 : 104) +
+                (settings.showAlternativeItem ? (settings.showStockPrediction ? 128 : 86) : 0),
             }}
           />
         </div>
@@ -418,6 +419,7 @@ export const TravelPlanView = memo(function TravelPlanView({
   onToggleCityCap,
   onToggleOption,
   onBlacklist,
+  onBlacklistOutbound,
 }: TravelPlanViewProps) {
   const [copied, setCopied] = useState(false);
 
@@ -515,6 +517,15 @@ export const TravelPlanView = memo(function TravelPlanView({
             <h1 className="text-[16px] font-semibold tracking-tight text-[#eceef2]">
               Optimal Travel Plan
             </h1>
+            {hasActiveFlight && (
+              <span
+                title="Currently in flight"
+                aria-label="In flight"
+                className="inline-flex h-5 w-5 items-center justify-center rounded-full border border-[#3b82f6]/40 bg-[#162032] text-[#93c5fd]"
+              >
+                <Plane className="h-3 w-3" />
+              </span>
+            )}
             {betaMode && (
               <span className="rounded bg-[#fbbf24]/15 px-1.5 py-0.5 text-[10px] font-semibold text-[#fbbf24]">
                 BETA · 2-way
@@ -662,12 +673,15 @@ export const TravelPlanView = memo(function TravelPlanView({
                     <CountryFlag code={trip.countryCode} size="md" />
                     <span className="font-medium text-[#eceef2]">{trip.countryName}</span>
                     {trip.isCurrentTrip && (
-                      <span className="rounded bg-[#3b82f6]/15 px-1.5 py-0.5 text-[10px] font-medium text-[#93c5fd]">
-                        {trip.currentPhase === 'in_abroad'
-                          ? 'Abroad'
-                          : trip.currentPhase === 'returning'
-                            ? 'Returning'
-                            : 'In flight'}
+                      <span className="inline-flex items-center gap-1 rounded bg-[#3b82f6]/15 px-1.5 py-0.5 text-[10px] font-medium text-[#93c5fd]">
+                        {trip.currentPhase !== 'in_abroad' && <Plane className="h-2.5 w-2.5" />}
+                        <span>
+                          {trip.currentPhase === 'in_abroad'
+                            ? 'Abroad'
+                            : trip.currentPhase === 'returning'
+                              ? 'Returning'
+                              : 'In flight'}
+                        </span>
                       </span>
                     )}
                     {trip.isRehab && (
@@ -744,6 +758,7 @@ export const TravelPlanView = memo(function TravelPlanView({
                             <span className="rounded bg-[#3b82f6]/15 px-1 py-0.5 text-[9px] font-medium text-[#93c5fd]">
                               Carrying
                             </span>
+                            <ItemIcon itemId={ci.itemId} size={18} />
                             <span className="font-mono-num text-[#9aa3b2]">{ci.qty}×</span>
                             <span className="text-[#eceef2]">{ci.itemName}</span>
                             <span className="font-mono-num text-[10px] text-[#4ade80]">
@@ -768,6 +783,7 @@ export const TravelPlanView = memo(function TravelPlanView({
                             <div className="flex flex-wrap items-center gap-1.5">
                               <span className="text-[10px] font-medium uppercase text-[#fbbf24]">Out</span>
                               <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${CATEGORY_DOT[oi.category]}`} />
+                              <ItemIcon itemId={oi.itemId} size={18} />
                               <span className="font-mono-num text-[#9aa3b2]">{oi.qty}×</span>
                               <a
                                 href={tornBuyUrl(oi.itemId, oi.itemName, oi.buySource)}
@@ -784,6 +800,17 @@ export const TravelPlanView = memo(function TravelPlanView({
                               <span className="rounded bg-[#1a1d24] px-1 py-0.5 text-[9px] text-[#7c8596]">
                                 {oi.priceIsLive ? 'live BM' : '75%'}
                               </span>
+                              {onBlacklistOutbound && (
+                                <button
+                                  type="button"
+                                  onClick={() => onBlacklistOutbound(oi.itemId)}
+                                  aria-label={`Blacklist outbound ${oi.itemName}`}
+                                  title={`Blacklist outbound ${oi.itemName}`}
+                                  className="p-0.5 text-[#677080] hover:text-[#f87171]"
+                                >
+                                  <EyeOff className="h-3 w-3" />
+                                </button>
+                              )}
                             </div>
                             <div className="font-mono-num pl-7 text-[10px] text-[#7c8596]">
                               {formatMoney(oi.buyPrice)}
@@ -806,6 +833,7 @@ export const TravelPlanView = memo(function TravelPlanView({
                       <div key={bi.itemId} className="flex items-center gap-1.5">
                         {betaMode && <span className="text-[10px] font-medium uppercase text-[#4ade80]">In</span>}
                         <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${CATEGORY_DOT[bi.category]}`} />
+                        <ItemIcon itemId={bi.itemId} size={18} />
                         <span className="font-mono-num text-[#9aa3b2]">{bi.qty}×</span>
                         <span className={CATEGORY_TEXT[bi.category]}>{bi.itemName}</span>
                         {bi.usedBonusSlot && <span className="font-mono-num text-[10px] text-[#7c8596]">+5</span>}
@@ -869,12 +897,15 @@ export const TravelPlanView = memo(function TravelPlanView({
                       <CountryFlag code={trip.countryCode} size="md" />
                       <span className="font-medium text-[#eceef2]">{trip.countryName}</span>
                       {trip.isCurrentTrip && (
-                        <span className="rounded bg-[#3b82f6]/15 px-1.5 py-0.5 text-[11px] font-medium text-[#93c5fd]">
-                          {trip.currentPhase === 'in_abroad'
-                            ? 'Abroad'
-                            : trip.currentPhase === 'returning'
-                              ? 'Returning'
-                              : 'In flight'}
+                        <span className="inline-flex items-center gap-1 rounded bg-[#3b82f6]/15 px-1.5 py-0.5 text-[11px] font-medium text-[#93c5fd]">
+                          {trip.currentPhase !== 'in_abroad' && <Plane className="h-3 w-3" />}
+                          <span>
+                            {trip.currentPhase === 'in_abroad'
+                              ? 'Abroad'
+                              : trip.currentPhase === 'returning'
+                                ? 'Returning'
+                                : 'In flight'}
+                          </span>
                         </span>
                       )}
                       {trip.isRehab && (
@@ -956,6 +987,7 @@ export const TravelPlanView = memo(function TravelPlanView({
                               <span className="rounded bg-[#3b82f6]/15 px-1 py-0.5 text-[9px] font-medium text-[#93c5fd]">
                                 Carrying
                               </span>
+                              <ItemIcon itemId={ci.itemId} size={18} />
                               <span className="font-mono-num text-[#9aa3b2]">{ci.qty}×</span>
                               <span className="text-[#eceef2]">{ci.itemName}</span>
                               <span className={`font-mono-num text-[11px] ${ci.sellableHere ? 'text-[#4ade80]' : 'text-[#677080]'}`}>
@@ -979,6 +1011,7 @@ export const TravelPlanView = memo(function TravelPlanView({
                             <div key={oi.itemId} className="flex flex-col whitespace-nowrap">
                               <div className="inline-flex items-center gap-1.5">
                                 <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${CATEGORY_DOT[oi.category]}`} />
+                                <ItemIcon itemId={oi.itemId} size={18} />
                                 <span className="font-mono-num text-[#9aa3b2]">{oi.qty}×</span>
                                 <a
                                   href={tornBuyUrl(oi.itemId, oi.itemName, oi.buySource)}
@@ -995,6 +1028,17 @@ export const TravelPlanView = memo(function TravelPlanView({
                                 <span className="rounded bg-[#1a1d24] px-1 py-0.5 text-[9px] text-[#7c8596]">
                                   {oi.priceIsLive ? 'live BM' : '75%'}
                                 </span>
+                                {onBlacklistOutbound && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onBlacklistOutbound(oi.itemId)}
+                                    aria-label={`Blacklist outbound ${oi.itemName}`}
+                                    title={`Blacklist outbound ${oi.itemName}`}
+                                    className="opacity-0 transition group-hover:opacity-100 text-[#677080] hover:text-[#f87171]"
+                                  >
+                                    <EyeOff className="h-3 w-3" />
+                                  </button>
+                                )}
                               </div>
                               <div className="font-mono-num pl-3 text-[11px] text-[#7c8596]">
                                 {formatMoney(oi.buyPrice)}
@@ -1023,6 +1067,7 @@ export const TravelPlanView = memo(function TravelPlanView({
                             className="inline-flex items-center gap-1.5 whitespace-nowrap"
                           >
                             <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${CATEGORY_DOT[bi.category]}`} />
+                            <ItemIcon itemId={bi.itemId} size={18} />
                             <span className="font-mono-num text-[#9aa3b2]">{bi.qty}×</span>
                             <span className={CATEGORY_TEXT[bi.category]}>{bi.itemName}</span>
                             {bi.usedBonusSlot && (

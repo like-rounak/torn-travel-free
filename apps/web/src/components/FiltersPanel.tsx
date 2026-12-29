@@ -8,6 +8,7 @@ import {
   COUNTRIES,
   tornItemImageUrl,
   type CountryCode,
+  type ForeignSellCatalogItem,
   type ItemCategory,
   type PlannerSettings,
   type TravelMarketItem,
@@ -16,12 +17,14 @@ import { CountryFlag } from './CountryFlag';
 
 interface FiltersPanelProps {
   items: TravelMarketItem[];
+  foreignCatalog?: ForeignSellCatalogItem[];
   settings: PlannerSettings;
   onChange: (patch: Partial<PlannerSettings>) => void;
 }
 
 export const FiltersPanel = memo(function FiltersPanel({
   items,
+  foreignCatalog = [],
   settings,
   onChange,
 }: FiltersPanelProps) {
@@ -49,8 +52,14 @@ export const FiltersPanel = memo(function FiltersPanel({
   const itemNameMap = useMemo(() => {
     const map = new Map<number, string>();
     for (const item of items) map.set(item.item_id, item.item_name);
+    for (const fc of foreignCatalog) {
+      if (!map.has(fc.item_id)) map.set(fc.item_id, fc.item_name);
+    }
     return map;
-  }, [items]);
+  }, [items, foreignCatalog]);
+
+  const outboundBlacklist = settings.blacklistedOutboundItemIds ?? [];
+  const totalBlacklisted = settings.blacklistedItemIds.length + outboundBlacklist.length;
 
   const disabledSet = useMemo(() => new Set(settings.disabledItemIds), [settings.disabledItemIds]);
   const enabledCountriesSet = useMemo(
@@ -104,7 +113,7 @@ export const FiltersPanel = memo(function FiltersPanel({
           <h2 className="text-[15px] font-semibold text-[#eceef2]">Filters</h2>
           <span className="font-mono-num text-[11px] text-[#7c8596] lg:hidden">
             {settings.enabledCountries.length}/{COUNTRIES.length} countries
-            {settings.blacklistedItemIds.length > 0 ? ` · ${settings.blacklistedItemIds.length} excl` : ''}
+            {totalBlacklisted > 0 ? ` · ${totalBlacklisted} excl` : ''}
           </span>
         </div>
         <span className="text-[#7c8596] lg:hidden">
@@ -272,27 +281,81 @@ export const FiltersPanel = memo(function FiltersPanel({
         <div className="mt-5 border-t border-[#1c2027] pt-4">
           <div className="mb-2 flex items-center justify-between text-[12px] text-[#7c8596]">
             <span>Blacklisted</span>
-            <span className="font-mono-num">{settings.blacklistedItemIds.length}</span>
+            <span className="font-mono-num">{totalBlacklisted}</span>
           </div>
-          {settings.blacklistedItemIds.length === 0 ? (
-            <p className="text-[12px] text-[#555d6e]">Use the eye icon on any item to exclude it.</p>
+          {totalBlacklisted === 0 ? (
+            <p className="text-[12px] text-[#555d6e]">Use the eye icon on any inbound or outbound item to exclude it.</p>
           ) : (
-            <div className="flex flex-wrap gap-1.5">
-              {settings.blacklistedItemIds.map((id) => (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() =>
-                    onChange({
-                      blacklistedItemIds: settings.blacklistedItemIds.filter((x) => x !== id),
-                    })
-                  }
-                  className="inline-flex items-center gap-1 rounded border border-[#282d38] bg-[#16191f] px-2.5 py-1 text-[12px] text-[#9aa3b2] hover:text-[#eceef2]"
-                >
-                  <span>{itemNameMap.get(id) ?? `#${id}`}</span>
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              ))}
+            <div className="space-y-2.5">
+              {settings.blacklistedItemIds.length > 0 && (
+                <div>
+                  <div className="mb-1 text-[11px] text-[#677080]">Inbound</div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {settings.blacklistedItemIds.map((id) => (
+                      <button
+                        key={`in-${id}`}
+                        type="button"
+                        onClick={() =>
+                          onChange({
+                            blacklistedItemIds: settings.blacklistedItemIds.filter((x) => x !== id),
+                          })
+                        }
+                        className="inline-flex items-center gap-1 rounded border border-[#282d38] bg-[#16191f] px-2 py-1 text-[12px] text-[#9aa3b2] hover:text-[#eceef2]"
+                      >
+                        <img
+                          src={tornItemImageUrl(id)}
+                          alt=""
+                          width={16}
+                          height={16}
+                          loading="lazy"
+                          decoding="async"
+                          className="h-4 w-4 shrink-0 object-contain"
+                          onError={(ev) => {
+                            (ev.currentTarget as HTMLImageElement).style.display = 'none';
+                          }}
+                        />
+                        <span>{itemNameMap.get(id) ?? `#${id}`}</span>
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {outboundBlacklist.length > 0 && (
+                <div>
+                  <div className="mb-1 text-[11px] text-[#fbbf24]/80">Outbound</div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {outboundBlacklist.map((id) => (
+                      <button
+                        key={`out-${id}`}
+                        type="button"
+                        onClick={() =>
+                          onChange({
+                            blacklistedOutboundItemIds: outboundBlacklist.filter((x) => x !== id),
+                          })
+                        }
+                        aria-label={`Remove outbound blacklist ${itemNameMap.get(id) ?? `#${id}`}`}
+                        className="inline-flex items-center gap-1 rounded border border-[#4a3a18] bg-[#1b160c] px-2 py-1 text-[12px] text-[#fcd34d] hover:text-[#fef3c7]"
+                      >
+                        <img
+                          src={tornItemImageUrl(id)}
+                          alt=""
+                          width={16}
+                          height={16}
+                          loading="lazy"
+                          decoding="async"
+                          className="h-4 w-4 shrink-0 object-contain"
+                          onError={(ev) => {
+                            (ev.currentTarget as HTMLImageElement).style.display = 'none';
+                          }}
+                        />
+                        <span>{itemNameMap.get(id) ?? `#${id}`}</span>
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>

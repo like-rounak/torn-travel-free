@@ -616,3 +616,105 @@ describe('Prediction Engine v2 (Semi-Markov OOS, diurnal curve, quadrature EV & 
     expect(plan.trips[0]?.peakP90Qty).toBe(2450);
   });
 });
+
+describe('outbound blacklist & fly-with-cash slider caps ($0 to ∞)', () => {
+  const catalogWithXanax: ForeignSellCatalogItem[] = [
+    {
+      country_code: 'swi',
+      country_name: 'Switzerland',
+      item_id: 206,
+      item_name: 'Xanax',
+      category: 'drug',
+      shop_name: 'Black Market',
+      is_black_market: true,
+      shop_buy_price: 900_000,
+      static_sell_price: 880_000,
+      live_cost: 900_000,
+      live_stock: 10,
+      market_price: 830_000,
+      bazaar_average: 825_000,
+      lowest_price: 820_000,
+      city_buy_price: null,
+      city_buy_shop_name: null,
+      market_updated_at: null,
+      bazaar_updated_at: null,
+      catalog_updated_at: new Date(NOW).toISOString(),
+    },
+  ];
+
+  it('blacklists outbound items independently from inbound items', () => {
+    const out = buildOutboundByCountry(catalogWithXanax, {
+      ...DEFAULT_PLANNER_SETTINGS,
+      blacklistedOutboundItemIds: [206],
+    });
+    expect(out.get('swi') ?? []).toEqual([]);
+
+    // Inbound-only blacklist must NOT hide the item from outbound packing
+    const outKeep = buildOutboundByCountry(catalogWithXanax, {
+      ...DEFAULT_PLANNER_SETTINGS,
+      blacklistedItemIds: [206],
+      blacklistedOutboundItemIds: [],
+    });
+    expect(outKeep.get('swi')?.map((i) => i.item_id)).toEqual([206]);
+  });
+
+  it('supports $0 and capped maxCarryFlightCash in classic and BETA modes', () => {
+    const inbound = [makeItem({ country_code: 'swi', item_id: 273, cost: 400, market_price: 20_400, stock: 500 })];
+
+    // Classic mode with maxCarryFlightCash = 0 cannot buy abroad
+    const classicZero = generateTravelPlan(
+      inbound,
+      { ...DEFAULT_PLANNER_SETTINGS, travelMethod: 'business', autoShiftHours: 4, enabledCountries: ['swi'], maxCashPerTrip: 10_000_000, maxCarryFlightCash: 0 },
+      NOW,
+    );
+    expect(classicZero.trips).toEqual([]);
+
+    // Classic mode with maxCashPerTrip = 0 produces clean empty plan
+    const maxZero = generateTravelPlan(
+      inbound,
+      { ...DEFAULT_PLANNER_SETTINGS, travelMethod: 'business', autoShiftHours: 4, enabledCountries: ['swi'], maxCashPerTrip: 0 },
+      NOW,
+    );
+    expect(maxZero.trips).toEqual([]);
+
+    // BETA mode with maxCarryFlightCash = 0 STILL packs outbound in Torn and flies with $0 mug-safe!
+    const betaZeroFly = generateTravelPlan(
+      inbound,
+      {
+        ...DEFAULT_PLANNER_SETTINGS,
+        capacity: 10,
+        travelMethod: 'business',
+        autoShiftHours: 4,
+        enabledCountries: ['swi'],
+        maxCashPerTrip: 10_000_000,
+        maxCarryFlightCash: 0,
+      },
+      NOW,
+      { foreignCatalog: catalogWithXanax, outboundBuySource: 'best_bulk' },
+    );
+    expect(betaZeroFly.trips.length).toBeGreaterThanOrEqual(1);
+    expect(betaZeroFly.trips[0].outboundItems?.length).toBe(1);
+    expect(betaZeroFly.trips[0].carryFlightCash).toBe(0);
+    expect(betaZeroFly.trips[0].items.length).toBe(1);
+
+    // computeTwoWayTradePlan also enforces maxCarryFlightCash cap
+    const expensiveInbound = [makeItem({ country_code: 'swi', item_id: 273, cost: 1_000_000, market_price: 1_200_000, stock: 500 })];
+    const twoWayCapped = computeTwoWayTradePlan(
+      expensiveInbound,
+      catalogWithXanax,
+      {
+        ...DEFAULT_PLANNER_SETTINGS,
+        capacity: 10,
+        travelMethod: 'business',
+        enabledCountries: ['swi'],
+        maxCashPerTrip: null,
+        maxCarryFlightCash: 0,
+      },
+      NOW,
+    );
+    const swi = twoWayCapped.options[0];
+    // Outbound sells 10x Xanax for 9M, so max affordable return items at 1M each is 9 (0 extra wallet cash carried!)
+    expect(swi.outboundRevenue).toBe(9_000_000);
+    expect(swi.inboundQty).toBe(9);
+  });
+});

@@ -184,6 +184,7 @@ export function TornTravelApp({
             ...prev,
             ...saved,
             cashOnHand: null,
+            blacklistedOutboundItemIds: saved.blacklistedOutboundItemIds ?? [],
             returnBefore: { ...prev.returnBefore, ...(saved.returnBefore ?? {}) },
             enabledCategories: { ...prev.enabledCategories, ...(saved.enabledCategories ?? {}) },
           }));
@@ -340,6 +341,24 @@ export function TornTravelApp({
       setSettings((prev) => {
         if (prev.blacklistedItemIds.includes(id)) return prev;
         const next = { ...prev, blacklistedItemIds: [...prev.blacklistedItemIds, id] };
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...next, cashOnHand: null }));
+        } catch {
+          // ignore
+        }
+        return next;
+      });
+    },
+    [],
+  );
+
+  const handleBlacklistOutbound = useCallback(
+    (id: number) => {
+      trackEvent('item_blacklist', 'outbound');
+      setSettings((prev) => {
+        const cur = prev.blacklistedOutboundItemIds ?? [];
+        if (cur.includes(id)) return prev;
+        const next = { ...prev, blacklistedOutboundItemIds: [...cur, id] };
         try {
           localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...next, cashOnHand: null }));
         } catch {
@@ -587,6 +606,7 @@ export function TornTravelApp({
           onToggleCityCap={() => setRespectCityBuyCap((v) => !v)}
           onToggleOption={updateSettings}
           onBlacklist={handleBlacklist}
+          onBlacklistOutbound={handleBlacklistOutbound}
         />
 
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-[335px_1fr_390px]">
@@ -605,7 +625,12 @@ export function TornTravelApp({
             manualTravel={manualTravel}
             onManualTravelChange={setManualTravel}
           />
-          <FiltersPanel items={items} settings={settings} onChange={updateSettings} />
+          <FiltersPanel
+            items={items}
+            foreignCatalog={foreignCatalog}
+            settings={settings}
+            onChange={updateSettings}
+          />
           <ItemsPanel
             items={items}
             evaluated={plan.evaluatedItems}

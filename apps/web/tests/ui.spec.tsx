@@ -113,7 +113,7 @@ describe('SettingsPanel UX', () => {
     const onChange = vi.fn();
     render(
       <SettingsPanel
-        settings={{ ...DEFAULT_PLANNER_SETTINGS, maxCashPerTrip: 1_000_000 }}
+        settings={{ ...DEFAULT_PLANNER_SETTINGS, maxCashPerTrip: 1_000_000, maxCarryFlightCash: 5_000_000 }}
         onChange={onChange}
         bctPrice={250_000}
         connected={false}
@@ -123,15 +123,29 @@ describe('SettingsPanel UX', () => {
     );
 
     const slider = screen.getByLabelText('Maximum cash per trip');
-    fireEvent.change(slider, { target: { value: '100' } });
+    fireEvent.change(slider, { target: { value: '0' } });
     expect(onChange).not.toHaveBeenCalled();
     expect(screen.getByText('release to apply')).toBeInTheDocument();
+    fireEvent.pointerUp(slider);
+    expect(onChange).toHaveBeenCalledWith({ maxCashPerTrip: 0 });
 
+    fireEvent.change(slider, { target: { value: '100' } });
     fireEvent.pointerUp(slider);
     expect(onChange).toHaveBeenCalledWith({ maxCashPerTrip: null });
 
-    await userEvent.click(screen.getByRole('button', { name: '$25M' }));
+    await userEvent.click(screen.getAllByRole('button', { name: '$25M' })[0]);
     expect(onChange).toHaveBeenCalledWith({ maxCashPerTrip: 25_000_000 });
+
+    // Fly with cash slider ($0 -> ∞) under Max. cash per trip
+    const flySlider = screen.getByLabelText('Maximum cash to fly with');
+    fireEvent.change(flySlider, { target: { value: '0' } });
+    fireEvent.pointerUp(flySlider);
+    expect(onChange).toHaveBeenCalledWith({ maxCarryFlightCash: 0 });
+    fireEvent.change(flySlider, { target: { value: '100' } });
+    fireEvent.pointerUp(flySlider);
+    expect(onChange).toHaveBeenCalledWith({ maxCarryFlightCash: null });
+    await userEvent.click(screen.getAllByRole('button', { name: '$0' })[1]);
+    expect(onChange).toHaveBeenCalledWith({ maxCarryFlightCash: 0 });
   });
 
   it('disables Include pauses for next trip when Respect abroad stock is off', async () => {
@@ -292,10 +306,11 @@ describe('TravelPlanView UX', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: /Copied/i })).toBeInTheDocument());
   });
 
-  it('supports BETA mode controls, empty plan state, and toggles predictions/alternatives', async () => {
+  it('supports BETA mode controls, outbound blacklist, active flight plane badge, item icons, and empty plan state', async () => {
     const onToggleOption = vi.fn();
     const onOutboundSourceChange = vi.fn();
     const onToggleCityCap = vi.fn();
+    const onBlacklistOutbound = vi.fn();
     const settings = { ...DEFAULT_PLANNER_SETTINGS, enabledCountries: ['swi' as const] };
     const plan = generateTravelPlan(SAMPLE_ITEMS, settings, NOW, {
       foreignCatalog: [
@@ -322,11 +337,11 @@ describe('TravelPlanView UX', () => {
         },
       ],
     });
-    render(
+    const { container } = render(
       <TravelPlanView
         plan={plan}
         settings={settings}
-        hasActiveFlight={false}
+        hasActiveFlight
         betaMode
         outboundBuySource="best_bulk"
         respectCityBuyCap
@@ -334,8 +349,20 @@ describe('TravelPlanView UX', () => {
         onToggleCityCap={onToggleCityCap}
         onToggleOption={onToggleOption}
         onBlacklist={vi.fn()}
+        onBlacklistOutbound={onBlacklistOutbound}
       />,
     );
+
+    // Active flight logo rendered inside Optimal Travel Plan header
+    expect(screen.getByLabelText('In flight')).toBeInTheDocument();
+    // Bumped diagram icon (36px) + list item icons (18px)
+    expect(container.querySelectorAll('img[width="36"]').length).toBeGreaterThanOrEqual(1);
+    expect(container.querySelectorAll('img[width="18"]').length).toBeGreaterThanOrEqual(1);
+    // Outbound blacklist button
+    const outBlacklistBtns = screen.getAllByLabelText('Blacklist outbound Xanax');
+    expect(outBlacklistBtns.length).toBeGreaterThanOrEqual(1);
+    await userEvent.click(outBlacklistBtns[0]);
+    expect(onBlacklistOutbound).toHaveBeenCalledWith(206);
 
     const switches = screen.getAllByRole('switch');
     await userEvent.click(switches[0]);
@@ -383,15 +410,44 @@ describe('FiltersPanel, CapacityModal, PrivacyBanner & SiteFooter', () => {
     render(
       <FiltersPanel
         items={SAMPLE_ITEMS}
-        settings={{ ...DEFAULT_PLANNER_SETTINGS, blacklistedItemIds: [273] }}
+        foreignCatalog={[
+          {
+            country_code: 'swi',
+            country_name: 'Switzerland',
+            item_id: 206,
+            item_name: 'Xanax',
+            category: 'drug',
+            shop_name: 'Black Market',
+            is_black_market: true,
+            shop_buy_price: 900_000,
+            static_sell_price: 880_000,
+            live_cost: 900_000,
+            live_stock: 10,
+            market_price: 830_000,
+            bazaar_average: null,
+            lowest_price: null,
+            city_buy_price: null,
+            city_buy_shop_name: null,
+            market_updated_at: null,
+            bazaar_updated_at: null,
+            catalog_updated_at: new Date(NOW).toISOString(),
+          },
+        ]}
+        settings={{ ...DEFAULT_PLANNER_SETTINGS, blacklistedItemIds: [273], blacklistedOutboundItemIds: [206] }}
         onChange={onChange}
       />,
     );
+
+    expect(screen.getByText('Inbound')).toBeInTheDocument();
+    expect(screen.getByText('Outbound')).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole('button', { name: 'Short' }));
     expect(onChange).toHaveBeenCalled();
     const expandedArgs = onChange.mock.calls[0][0].enabledCountries as string[];
     expect(expandedArgs).not.toContain('mex');
+
+    await userEvent.click(screen.getByLabelText('Remove outbound blacklist Xanax'));
+    expect(onChange).toHaveBeenCalledWith({ blacklistedOutboundItemIds: [] });
 
     await userEvent.click(screen.getByRole('button', { name: /Switzerland/i }));
     await userEvent.click(screen.getByRole('button', { name: /2\/2/ }));

@@ -1275,20 +1275,30 @@ export function generateTravelPlan(
     );
   };
 
+  const minNullable = (a: number | null, b: number | null): number | null =>
+    a === null ? b : b === null ? a : Math.min(a, b);
+  const flyCashCap = settings.maxCarryFlightCash ?? null;
+
   const cashAfterOutbound = (
     cashBudget: number | null,
     tripBct: number,
     outbound: SolvedOutboundLeg | null,
   ): number | null => {
-    if (cashBudget === null) return null;
-    if (!outbound) return Math.max(0, cashBudget - tripBct);
-    return Math.max(0, cashBudget - tripBct - outbound.totalCost + outbound.totalRevenue);
+    const remTotal =
+      cashBudget === null
+        ? null
+        : Math.max(0, cashBudget - tripBct - (outbound?.totalCost ?? 0));
+    const maxCarryWallet = minNullable(remTotal, flyCashCap);
+    if (maxCarryWallet === null) return null;
+    return maxCarryWallet + (outbound?.totalRevenue ?? 0);
   };
 
-  // For Torn trips (departing from Torn), maxCashPerTrip === null genuinely means ∞ (unlimited).
-  // Only an already active airborne/abroad leg is restricted by live wallet cashOnHand.
-  const regularCashLimit = settings.maxCashPerTrip;
-  const currentTripCashLimit = settings.cashOnHand ?? settings.maxCashPerTrip;
+  // In classic mode (no outbound buys), abroad buys are bounded by both maxCashPerTrip and maxCarryFlightCash.
+  // In BETA mode, outbound buys in Torn use maxCashPerTrip while maxCarryFlightCash caps wallet cash carried abroad.
+  const regularCashLimit = twoWayEnabled
+    ? settings.maxCashPerTrip
+    : minNullable(settings.maxCashPerTrip, flyCashCap);
+  const currentTripCashLimit = minNullable(settings.cashOnHand ?? settings.maxCashPerTrip, flyCashCap);
 
   const currentTravel: CurrentTravelState | null = options.currentTravel ?? null;
   // Mixed-bag optimization is reserved strictly for the current live flight/abroad trip.
@@ -1857,7 +1867,7 @@ export function generateTravelPlan(
   const endsAbroad = Boolean(lastTrip?.isOneWayEnd);
 
   // Enrich every trip with sawtooth forecast series, landing prediction metadata, & runner-up alternative item
-  const cashForAlt = regularCashLimit;
+  const cashForAlt = twoWayEnabled ? minNullable(regularCashLimit, flyCashCap) : regularCashLimit;
   const enrichedTrips: PlannedTrip[] = trips.map((trip) => {
     if (!trip.countryCode || trip.currentPhase === 'returning') return trip;
     const landMs = trip.landAbroadAt ? Date.parse(trip.landAbroadAt) : Date.parse(trip.departAt);

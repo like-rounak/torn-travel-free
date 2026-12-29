@@ -212,7 +212,9 @@ export const DEFAULT_PLANNER_SETTINGS: PlannerSettings = {
   enabledCountries: [...COUNTRY_CODES],
   cashOnHand: null,
   maxCashPerTrip: null,
+  maxCarryFlightCash: null,
   blacklistedItemIds: [],
+  blacklistedOutboundItemIds: [],
   priceOverrides: {},
 };
 
