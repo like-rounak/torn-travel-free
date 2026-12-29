@@ -412,6 +412,7 @@ export interface UserTravelStatus {
   tornId: number;
   name: string;
   level?: number;
+  profileImageUrl?: string | null;
   state: string;
   description: string;
   destination: string | null;

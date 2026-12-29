@@ -177,7 +177,7 @@ export const DEFAULT_PLANNER_SETTINGS: PlannerSettings = {
   bagMode: 'mixed',
   travelMethod: 'standard',
   mailingBook: false,
-  applyMarketTax: false,
+  applyMarketTax: true,
   deductBctCost: false,
   priceSource: 'auto',
   departureMode: 'now',
@@ -189,7 +189,7 @@ export const DEFAULT_PLANNER_SETTINGS: PlannerSettings = {
   respectAbroadStock: true,
   minStockProbability: 0.75,
   minStockOnLanding: 1000,
-  allowPausesForRestock: false,
+  allowPausesForRestock: true,
   rehabTrip: false,
   returnBefore: {
     drug: { enabled: false, leewayMinutes: 15 },

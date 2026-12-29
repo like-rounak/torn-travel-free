@@ -31,6 +31,7 @@ export function ApiKeyModal({
   const [apiKeyInput, setApiKeyInput] = useState('');
   const [editingKey, setEditingKey] = useState(false);
   const [telemetryOn, setTelemetryOn] = useState(true);
+  const [avatarFailed, setAvatarFailed] = useState(false);
 
   useEffect(() => {
     setTelemetryOn(isTelemetryEnabled());
@@ -73,7 +74,7 @@ export function ApiKeyModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 p-0 backdrop-blur-xs sm:items-center sm:p-4"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 p-0 sm:items-center sm:p-4"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -121,8 +122,19 @@ export function ApiKeyModal({
           <div className="space-y-3">
             <div className="flex items-center justify-between gap-2">
               <div className="flex min-w-0 items-center gap-2.5">
-                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[#4ade80]/40 bg-[#4ade80]/12 text-[13px] font-semibold text-[#4ade80]">
-                  {initial}
+                <div className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-full border border-[#4ade80]/40 bg-[#4ade80]/12 text-[13px] font-semibold text-[#4ade80]">
+                  {user?.profileImageUrl && !avatarFailed ? (
+                    <img
+                      src={user.profileImageUrl}
+                      alt={user.name}
+                      width={32}
+                      height={32}
+                      onError={() => setAvatarFailed(true)}
+                      className="h-full w-full object-cover"
+                    />
+                  ) : (
+                    initial
+                  )}
                 </div>
                 <div className="min-w-0">
                   <div className="truncate font-medium text-[#eceef2]">{user?.name}</div>

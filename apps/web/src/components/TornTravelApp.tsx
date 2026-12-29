@@ -3,7 +3,7 @@
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Info, KeyRound, Plane, X } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Heart, Info, KeyRound, Plane, X } from 'lucide-react';
 import {
   DEFAULT_PLANNER_SETTINGS,
   generateTravelPlan,
@@ -36,6 +36,11 @@ import { TravelPlanView } from './TravelPlanView';
 
 const ApiKeyModal = dynamic(
   () => import('./ApiKeyModal').then((m) => m.ApiKeyModal),
+  { ssr: false },
+);
+
+const DonateModal = dynamic(
+  () => import('./DonateModal').then((m) => m.DonateModal),
   { ssr: false },
 );
 
@@ -88,6 +93,8 @@ export function TornTravelApp({
   const [apiKey, setApiKey] = useState<string | null>(null);
   const [user, setUser] = useState<UserTravelStatus | null>(null);
   const [showKeyModal, setShowKeyModal] = useState(false);
+  const [showDonateModal, setShowDonateModal] = useState(false);
+  const [avatarFailed, setAvatarFailed] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [pollPausedMsg, setPollPausedMsg] = useState<string | null>(null);
   const [connecting, setConnecting] = useState(false);
@@ -125,6 +132,7 @@ export function TornTravelApp({
   const applyUserProfile = useCallback((u: UserTravelStatus) => {
     maybeFlushTripOutcome(prevTravelStatusRef.current, u);
     prevTravelStatusRef.current = u.currentTravel.status;
+    setAvatarFailed(false);
     setUser(u);
     if (profileAutoAppliedRef.current) return;
     profileAutoAppliedRef.current = true;
@@ -410,9 +418,11 @@ export function TornTravelApp({
   const effectiveSettings = useMemo<PlannerSettings>(
     () => ({
       ...settings,
+      // In non-BETA mode, only "Fly with cash" is exposed — never silently cap by hidden Torn buy budget.
+      maxCashPerTrip: betaEnabled ? settings.maxCashPerTrip : (settings.maxCarryFlightCash ?? null),
       cashOnHand: connected && user?.moneyOnHand !== undefined ? user.moneyOnHand : null,
     }),
-    [settings, connected, user?.moneyOnHand],
+    [settings, betaEnabled, connected, user?.moneyOnHand],
   );
 
   const plan = useMemo(
@@ -492,7 +502,7 @@ export function TornTravelApp({
 
   return (
     <div className="flex min-h-screen flex-col bg-[#0b0c0e]">
-      <header className="sticky top-0 z-30 border-b border-[#20242c] bg-[#0b0c0e]/92 backdrop-blur">
+      <header className="sticky top-0 z-30 border-b border-[#20242c] bg-[#0b0c0e]">
         <div className="mx-auto flex h-[52px] max-w-[1440px] items-center justify-between gap-3 px-4 sm:px-6">
           <div className="flex items-center gap-2.5 sm:gap-3">
             <Link
@@ -527,12 +537,22 @@ export function TornTravelApp({
             <LiveUserStatus user={user} publicEtaMinutes={publicEtaMinutes} />
           )}
 
-          <div className="flex items-center gap-3 text-[12px]">
+          <div className="flex items-center gap-2 text-[12px] sm:gap-2.5">
             <LiveClock
               timeDisplay={settings.timeDisplay}
               clockFormat={settings.clockFormat}
               fallbackIso={initialFetchedAtIso}
             />
+            <button
+              type="button"
+              onClick={() => setShowDonateModal(true)}
+              aria-label="Donate to support torn.travel"
+              title="Send Xanax or any item to Lithium69 [3815420]"
+              className="flex items-center gap-1.5 rounded border border-[#4a3a18] bg-[#1b160c] px-2.5 py-1.5 text-[12px] font-medium text-[#fbbf24] transition hover:border-[#fbbf24]/70 hover:text-[#fde68a]"
+            >
+              <Heart className="h-3.5 w-3.5 shrink-0" />
+              <span className="hidden sm:inline">Donate</span>
+            </button>
             <button
               type="button"
               onClick={() => setShowKeyModal(true)}
@@ -546,7 +566,20 @@ export function TornTravelApp({
             >
               {connected ? (
                 <>
-                  <span>{userInitial}</span>
+                  {user?.profileImageUrl && !avatarFailed ? (
+                    <img
+                      src={user.profileImageUrl}
+                      alt={user.name}
+                      width={32}
+                      height={32}
+                      loading="eager"
+                      decoding="async"
+                      onError={() => setAvatarFailed(true)}
+                      className="h-full w-full rounded-full object-cover"
+                    />
+                  ) : (
+                    <span>{userInitial}</span>
+                  )}
                   {user?.isTraveling ? (
                     <span
                       aria-label="In flight"
@@ -616,6 +649,7 @@ export function TornTravelApp({
             onChange={updateSettings}
             bctPrice={bctPrice}
             connected={connected}
+            betaMode={betaEnabled}
             accessLevel={user?.accessLevel}
             apiCashOnHand={user?.moneyOnHand}
             timing={connected ? (user?.timing ?? null) : null}
@@ -678,6 +712,8 @@ export function TornTravelApp({
           </button>
         </div>
       )}
+
+      {showDonateModal && <DonateModal onClose={() => setShowDonateModal(false)} />}
 
       {showKeyModal && (
         <ApiKeyModal
