@@ -478,11 +478,21 @@ export const SettingsPanel = memo(function SettingsPanel({
                   setCashTextErr(false);
                   setDraftCashStep(Number(e.target.value));
                 }}
-                onPointerUp={(e) => commitCash(Number(e.currentTarget.value))}
-                onPointerCancel={(e) => commitCash(Number(e.currentTarget.value))}
-                onTouchEnd={(e) => commitCash(Number(e.currentTarget.value))}
-                onMouseUp={(e) => commitCash(Number(e.currentTarget.value))}
-                onKeyUp={(e) => commitCash(Number(e.currentTarget.value))}
+                onPointerUp={(e) => {
+                  if (draftCashStep !== null) commitCash(Number(e.currentTarget.value));
+                }}
+                onPointerCancel={(e) => {
+                  if (draftCashStep !== null) commitCash(Number(e.currentTarget.value));
+                }}
+                onTouchEnd={(e) => {
+                  if (draftCashStep !== null) commitCash(Number(e.currentTarget.value));
+                }}
+                onMouseUp={(e) => {
+                  if (draftCashStep !== null) commitCash(Number(e.currentTarget.value));
+                }}
+                onKeyUp={(e) => {
+                  if (draftCashStep !== null) commitCash(Number(e.currentTarget.value));
+                }}
                 onBlur={(e) => {
                   if (draftCashStep !== null) commitCash(Number(e.currentTarget.value));
                 }}
@@ -573,11 +583,21 @@ export const SettingsPanel = memo(function SettingsPanel({
                 setFlyCashTextErr(false);
                 setDraftFlyCashStep(Number(e.target.value));
               }}
-              onPointerUp={(e) => commitFlyCash(Number(e.currentTarget.value))}
-              onPointerCancel={(e) => commitFlyCash(Number(e.currentTarget.value))}
-              onTouchEnd={(e) => commitFlyCash(Number(e.currentTarget.value))}
-              onMouseUp={(e) => commitFlyCash(Number(e.currentTarget.value))}
-              onKeyUp={(e) => commitFlyCash(Number(e.currentTarget.value))}
+              onPointerUp={(e) => {
+                if (draftFlyCashStep !== null) commitFlyCash(Number(e.currentTarget.value));
+              }}
+              onPointerCancel={(e) => {
+                if (draftFlyCashStep !== null) commitFlyCash(Number(e.currentTarget.value));
+              }}
+              onTouchEnd={(e) => {
+                if (draftFlyCashStep !== null) commitFlyCash(Number(e.currentTarget.value));
+              }}
+              onMouseUp={(e) => {
+                if (draftFlyCashStep !== null) commitFlyCash(Number(e.currentTarget.value));
+              }}
+              onKeyUp={(e) => {
+                if (draftFlyCashStep !== null) commitFlyCash(Number(e.currentTarget.value));
+              }}
               onBlur={(e) => {
                 if (draftFlyCashStep !== null) commitFlyCash(Number(e.currentTarget.value));
               }}

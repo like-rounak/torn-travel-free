@@ -165,6 +165,14 @@ describe('SettingsPanel UX', () => {
     fireEvent.blur(buyInput);
     expect(onChange).toHaveBeenCalledWith({ maxCashPerTrip: 100_000 });
 
+    // Regression: Tabbing from text input onto range slider must NOT overwrite 10k with slider step 1 (100k)!
+    onChange.mockClear();
+    fireEvent.change(buyInput, { target: { value: '10k' } });
+    fireEvent.blur(buyInput);
+    fireEvent.keyUp(slider, { key: 'Tab' });
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange).toHaveBeenCalledWith({ maxCashPerTrip: 10_000 });
+
     const flyInput = screen.getByLabelText('Fly with cash');
     fireEvent.change(flyInput, { target: { value: '10k' } });
     fireEvent.blur(flyInput);
