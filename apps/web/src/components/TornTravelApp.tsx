@@ -3,7 +3,7 @@
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Info, KeyRound, X } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Info, KeyRound, Plane, X } from 'lucide-react';
 import {
   DEFAULT_PLANNER_SETTINGS,
   generateTravelPlan,
@@ -508,7 +508,16 @@ export function TornTravelApp({
               {connected ? (
                 <>
                   <span>{userInitial}</span>
-                  <span className="absolute -right-0.5 -bottom-0.5 h-2.5 w-2.5 rounded-full border-2 border-[#0b0c0e] bg-[#4ade80]" />
+                  {user?.isTraveling ? (
+                    <span
+                      aria-label="In flight"
+                      className="absolute -right-1 -bottom-1 flex h-3.5 w-3.5 items-center justify-center rounded-full border border-[#0b0c0e] bg-[#162032] text-[#93c5fd]"
+                    >
+                      <Plane className="h-2.5 w-2.5" />
+                    </span>
+                  ) : (
+                    <span className="absolute -right-0.5 -bottom-0.5 h-2.5 w-2.5 rounded-full border-2 border-[#0b0c0e] bg-[#4ade80]" />
+                  )}
                 </>
               ) : (
                 <>
