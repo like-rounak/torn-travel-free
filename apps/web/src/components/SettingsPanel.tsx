@@ -57,27 +57,37 @@ interface SettingsPanelProps {
   onManualTravelChange: (next: CurrentTravelState) => void;
 }
 
-// Log-scale Max. cash per trip slider: 0 -> $100K, 99 -> $100M, 100 -> ∞
+// Log-scale cash sliders: 0 -> $0, 1 -> $100K, 99 -> $100M, 100 -> ∞
 const MAX_CASH_STEPS = 100;
 const MIN_LOG_CASH = Math.log10(100_000);
 const MAX_LOG_CASH = Math.log10(100_000_000);
 
-function cashToSlider(value: number | null): number {
-  if (value === null) return MAX_CASH_STEPS;
-  if (value <= 100_000) return 0;
+function cashToSlider(value: number | null | undefined): number {
+  if (value === null || value === undefined) return MAX_CASH_STEPS;
+  if (value <= 0) return 0;
+  if (value <= 100_000) return 1;
   if (value >= 100_000_000) return MAX_CASH_STEPS - 1;
   const ratio = (Math.log10(value) - MIN_LOG_CASH) / (MAX_LOG_CASH - MIN_LOG_CASH);
-  return Math.max(0, Math.min(MAX_CASH_STEPS - 1, Math.round(ratio * (MAX_CASH_STEPS - 1))));
+  return Math.max(1, Math.min(MAX_CASH_STEPS - 1, 1 + Math.round(ratio * (MAX_CASH_STEPS - 2))));
 }
 
 function sliderToCash(step: number): number | null {
   if (step >= MAX_CASH_STEPS) return null;
-  const ratio = Math.max(0, step) / (MAX_CASH_STEPS - 1);
+  if (step <= 0) return 0;
+  const ratio = Math.max(0, step - 1) / (MAX_CASH_STEPS - 2);
   const raw = Math.pow(10, MIN_LOG_CASH + ratio * (MAX_LOG_CASH - MIN_LOG_CASH));
   if (raw < 1_000_000) return Math.round(raw / 50_000) * 50_000;
   if (raw < 10_000_000) return Math.round(raw / 250_000) * 250_000;
   return Math.round(raw / 1_000_000) * 1_000_000;
 }
+
+const CASH_PRESETS: Array<[number | null, string]> = [
+  [0, '$0'],
+  [1_000_000, '$1M'],
+  [5_000_000, '$5M'],
+  [25_000_000, '$25M'],
+  [null, '∞'],
+];
 
 function formatHHMMDuration(mins: number): string {
   const h = Math.floor(mins / 60);
@@ -145,6 +155,8 @@ export const SettingsPanel = memo(function SettingsPanel({
   const [importMsg, setImportMsg] = useState<string | null>(null);
   // Draft values keep dragging at 60fps and prevent the plan table above from shifting mid-drag.
   const [draftCashStep, setDraftCashStep] = useState<number | null>(null);
+  const [draftFlyCashStep, setDraftFlyCashStep] = useState<number | null>(null);
+  const [draftMinStock, setDraftMinStock] = useState<string | null>(null);
   const [draftEnergy, setDraftEnergy] = useState<number | null>(null);
   const [draftNerve, setDraftNerve] = useState<number | null>(null);
   const now = Date.now();
@@ -183,6 +195,9 @@ export const SettingsPanel = memo(function SettingsPanel({
 
   const cashSliderVal = draftCashStep ?? cashToSlider(settings.maxCashPerTrip);
   const displayedMaxCash = draftCashStep !== null ? sliderToCash(draftCashStep) : settings.maxCashPerTrip;
+  const currentFlyCash = settings.maxCarryFlightCash ?? null;
+  const flyCashSliderVal = draftFlyCashStep ?? cashToSlider(currentFlyCash);
+  const displayedFlyCash = draftFlyCashStep !== null ? sliderToCash(draftFlyCashStep) : currentFlyCash;
   const energyCap = timing?.energyMax ?? (timing?.isDonator ? 150 : 100);
   const nerveCap = timing?.nerveMax ?? 55;
   const displayedEnergy =
@@ -207,6 +222,14 @@ export const SettingsPanel = memo(function SettingsPanel({
     const nextCash = sliderToCash(rawStep);
     if (nextCash !== settings.maxCashPerTrip) {
       onChange({ maxCashPerTrip: nextCash });
+    }
+  };
+
+  const commitFlyCash = (rawStep: number) => {
+    setDraftFlyCashStep(null);
+    const nextFlyCash = sliderToCash(rawStep);
+    if (nextFlyCash !== currentFlyCash) {
+      onChange({ maxCarryFlightCash: nextFlyCash });
     }
   };
 
@@ -386,15 +409,7 @@ export const SettingsPanel = memo(function SettingsPanel({
               className="tt-slider w-full"
             />
             <div className="mt-2 flex flex-wrap gap-1.5">
-              {(
-                [
-                  [100_000, '$100K'],
-                  [1_000_000, '$1M'],
-                  [5_000_000, '$5M'],
-                  [25_000_000, '$25M'],
-                  [null, '∞'],
-                ] as Array<[number | null, string]>
-              ).map(([val, label]) => {
+              {CASH_PRESETS.map(([val, label]) => {
                 const active = displayedMaxCash === val;
                 return (
                   <button
@@ -415,6 +430,65 @@ export const SettingsPanel = memo(function SettingsPanel({
                 );
               })}
             </div>
+          </div>
+
+          <div className="pt-1">
+            <div className="mb-1.5 flex items-center justify-between text-[12px]">
+              <span className="text-[#7c8596]" title="Caps wallet cash carried abroad (mug protection). In BETA mode, outbound sales still fund return buys.">
+                Fly with cash
+              </span>
+              <span className="font-mono-num flex items-center gap-1.5 font-medium text-[#eceef2]">
+                {draftFlyCashStep !== null && (
+                  <span className="font-sans text-[10px] font-normal text-[#7c8596]">release to apply</span>
+                )}
+                <span className={displayedFlyCash === 0 ? 'text-[#4ade80]' : ''}>
+                  {displayedFlyCash === null ? '∞' : formatMoney(displayedFlyCash)}
+                </span>
+              </span>
+            </div>
+            <input
+              type="range"
+              aria-label="Maximum cash to fly with"
+              min={0}
+              max={MAX_CASH_STEPS}
+              step={1}
+              value={flyCashSliderVal}
+              onChange={(e) => setDraftFlyCashStep(Number(e.target.value))}
+              onPointerUp={(e) => commitFlyCash(Number(e.currentTarget.value))}
+              onPointerCancel={(e) => commitFlyCash(Number(e.currentTarget.value))}
+              onTouchEnd={(e) => commitFlyCash(Number(e.currentTarget.value))}
+              onMouseUp={(e) => commitFlyCash(Number(e.currentTarget.value))}
+              onKeyUp={(e) => commitFlyCash(Number(e.currentTarget.value))}
+              onBlur={(e) => {
+                if (draftFlyCashStep !== null) commitFlyCash(Number(e.currentTarget.value));
+              }}
+              className="tt-slider w-full"
+            />
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {CASH_PRESETS.map(([val, label]) => {
+                const active = displayedFlyCash === val;
+                return (
+                  <button
+                    key={`fly-${label}`}
+                    type="button"
+                    onClick={() => {
+                      setDraftFlyCashStep(null);
+                      if (currentFlyCash !== val) onChange({ maxCarryFlightCash: val });
+                    }}
+                    className={`font-mono-num flex-1 rounded border px-1.5 py-1 text-[11px] transition ${
+                      active
+                        ? 'border-[#eceef2] bg-[#eceef2] font-semibold text-[#0b0c0e]'
+                        : 'border-[#20242c] bg-[#16191f] text-[#9aa3b2] hover:border-[#3d4452] hover:text-[#eceef2]'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+            <p className="mt-1 text-[11px] text-[#677080]">
+              Caps wallet cash carried abroad ($0 keeps flying mug-safe in BETA).
+            </p>
           </div>
         </div>
 
@@ -643,23 +717,61 @@ export const SettingsPanel = memo(function SettingsPanel({
             />
           </label>
           {settings.respectAbroadStock && (
-            <div className="flex items-center justify-between gap-2 pl-3 text-[12px]">
-              <span className="text-[#7c8596]" title="Minimum calibrated stock probability on arrival (±3% flight variance × OOS/drain uncertainty)">
-                Stock risk
-              </span>
-              <div className="grid grid-cols-2 rounded border border-[#20242c] bg-[#16191f] p-0.5 text-[11px]">
-                <SegBtn
-                  active={(settings.minStockProbability ?? 0.75) >= 0.7}
-                  onClick={() => onChange({ minStockProbability: 0.75 })}
+            <div className="space-y-2.5 pl-3 text-[12px]">
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="min-stock-on-landing"
+                  className="text-[#7c8596]"
+                  title="Only suggest predicted trips with at least this many items left when you land (default 1000). Set 0 for no minimum."
                 >
-                  Safe ≥75%
-                </SegBtn>
-                <SegBtn
-                  active={(settings.minStockProbability ?? 0.75) < 0.7}
-                  onClick={() => onChange({ minStockProbability: 0.5 })}
-                >
-                  Bal ≥50%
-                </SegBtn>
+                  Min. stock on landing
+                </label>
+                <input
+                  id="min-stock-on-landing"
+                  type="number"
+                  min={0}
+                  max={50000}
+                  step={50}
+                  value={draftMinStock ?? String(settings.minStockOnLanding ?? 1000)}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    setDraftMinStock(raw);
+                    if (raw.trim() === '') return;
+                    const parsed = Math.floor(Number(raw));
+                    if (Number.isFinite(parsed) && parsed >= 0) {
+                      onChange({ minStockOnLanding: Math.min(50_000, parsed) });
+                    }
+                  }}
+                  onBlur={(e) => {
+                    const raw = e.currentTarget.value.trim();
+                    setDraftMinStock(null);
+                    const parsed = raw === '' ? 0 : Math.floor(Number(raw));
+                    const nextVal = Number.isFinite(parsed) ? Math.max(0, Math.min(50_000, parsed)) : 1000;
+                    if (nextVal !== (settings.minStockOnLanding ?? 1000)) {
+                      onChange({ minStockOnLanding: nextVal });
+                    }
+                  }}
+                  className="font-mono-num w-24 rounded border border-[#20242c] bg-[#16191f] px-2 py-1 text-right text-[12px] text-[#eceef2] focus:border-[#3d4452] focus:outline-none"
+                />
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[#7c8596]" title="Minimum calibrated stock probability on arrival (±3% flight variance × OOS/drain uncertainty)">
+                  Stock risk
+                </span>
+                <div className="grid grid-cols-2 rounded border border-[#20242c] bg-[#16191f] p-0.5 text-[11px]">
+                  <SegBtn
+                    active={(settings.minStockProbability ?? 0.75) >= 0.7}
+                    onClick={() => onChange({ minStockProbability: 0.75 })}
+                  >
+                    Safe ≥75%
+                  </SegBtn>
+                  <SegBtn
+                    active={(settings.minStockProbability ?? 0.75) < 0.7}
+                    onClick={() => onChange({ minStockProbability: 0.5 })}
+                  >
+                    Bal ≥50%
+                  </SegBtn>
+                </div>
               </div>
             </div>
           )}

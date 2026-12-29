@@ -253,6 +253,8 @@ export interface PlannerSettings {
   respectAbroadStock: boolean;
   /** Minimum arrival availability probability (0..1) when respectAbroadStock is enabled. Default 0.75 (Conservative). */
   minStockProbability?: number;
+  /** Minimum predicted item count required on landing when respectAbroadStock is enabled (default 1000; 0 disables floor). */
+  minStockOnLanding?: number;
   allowPausesForRestock: boolean;
   rehabTrip: boolean;
   returnBefore: Record<ReturnBeforeKey, ReturnBeforeRule>;
@@ -265,9 +267,13 @@ export interface PlannerSettings {
   enabledCountries: CountryCode[];
   /** Cash currently carried (auto-detected via Limited+ API key only). Null = unlimited. */
   cashOnHand: number | null;
-  /** Max cash per subsequent trip from Torn. Null = unlimited. */
+  /** Max total cash per subsequent trip from Torn (0 = $0, null = ∞). */
   maxCashPerTrip: number | null;
+  /** Max wallet cash to carry abroad on flights (0 = $0 mug-safe, null = ∞). */
+  maxCarryFlightCash?: number | null;
   blacklistedItemIds: number[];
+  /** Outbound-only blacklist (items excluded from packing to sell abroad in BETA mode). */
+  blacklistedOutboundItemIds?: number[];
   priceOverrides: Record<number, PriceOverride>;
 }
 
