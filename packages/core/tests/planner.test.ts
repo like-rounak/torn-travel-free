@@ -1105,3 +1105,87 @@ describe('Max. cash per trip (infinite vs wallet cashOnHand)', () => {
     assert.equal(plan.trips[1]?.items[0]?.qty, 28);
   });
 });
+
+describe('BETA cash split (buy in Torn vs carry on flight)', () => {
+  const now = Date.parse('2026-12-29T10:00:00.000Z');
+  const plushItems: TravelMarketItem[] = [
+    makeItem({
+      country_code: 'uni',
+      country_name: 'United Kingdom',
+      country_short_name: 'UK',
+      country_tier: 2,
+      standard_min: 151,
+      airstrip_min: 106,
+      private_min: 76,
+      business_min: 45,
+      item_id: 266,
+      item_name: 'Nessie Plushie',
+      category: 'plushie',
+      stock: 500,
+      cost: 20_000, // 10 × $20K = $200K inbound cost
+      market_price: 60_000,
+    }),
+  ];
+
+  const mkCatalog = (sellPrice: number) => [
+    {
+      country_code: 'uni' as const,
+      country_name: 'United Kingdom',
+      item_id: 206,
+      item_name: 'Xanax',
+      category: 'drug' as const,
+      shop_name: 'Black Market',
+      is_black_market: true,
+      shop_buy_price: sellPrice,
+      static_sell_price: sellPrice,
+      live_cost: sellPrice,
+      live_stock: 10,
+      market_price: 10_000, // 10 × $10K = $100K buy-here cost
+      bazaar_average: null,
+      lowest_price: null,
+      city_buy_price: null,
+      city_buy_shop_name: null,
+      market_updated_at: null,
+      bazaar_updated_at: null,
+      catalog_updated_at: new Date(now).toISOString(),
+    },
+  ];
+
+  it('sets carryFlightCash to 0 when outbound sale proceeds cover the full return load', () => {
+    const plan = generateTravelPlan(
+      plushItems,
+      {
+        ...DEFAULT_PLANNER_SETTINGS,
+        capacity: 10,
+        travelMethod: 'business',
+        autoShiftHours: 4,
+        enabledCountries: ['uni'],
+      },
+      now,
+      { foreignCatalog: mkCatalog(25_000) }, // 10 × $25K = $250K rev >= $200K inbound!
+    );
+    const t = plan.trips[0];
+    assert.equal(t.buyHereCash, 100_000);
+    assert.equal(t.carryFlightCash, 0);
+    assert.equal(t.totalCashNeeded, 100_000);
+  });
+
+  it('splits partial shortfall into buyHereCash and carryFlightCash', () => {
+    const plan = generateTravelPlan(
+      plushItems,
+      {
+        ...DEFAULT_PLANNER_SETTINGS,
+        capacity: 10,
+        travelMethod: 'business',
+        autoShiftHours: 4,
+        enabledCountries: ['uni'],
+      },
+      now,
+      { foreignCatalog: mkCatalog(15_000) }, // 10 × $15K = $150K rev < $200K inbound -> fly $50K!
+    );
+    const t = plan.trips[0];
+    assert.equal(t.buyHereCash, 100_000);
+    assert.equal(t.carryFlightCash, 50_000);
+    assert.equal(t.totalCashNeeded, 150_000);
+  });
+});

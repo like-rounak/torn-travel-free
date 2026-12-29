@@ -889,8 +889,10 @@ function toPlannedTrip(params: {
   const outboundCost = out?.totalCost ?? 0;
   const outboundRevenue = out?.totalRevenue ?? 0;
   const netProfit = outboundProfit + params.bag.grossProfit - params.bctCost;
+  const buyHereCash = outboundCost + params.bctCost;
+  const carryFlightCash = Math.max(0, params.bag.totalCost - outboundRevenue);
   const cashNeeded = out
-    ? Math.max(outboundCost + params.bctCost, outboundCost + params.bag.totalCost - outboundRevenue + params.bctCost)
+    ? buyHereCash + carryFlightCash
     : params.bag.totalCost + params.bctCost;
   const roi = cashNeeded > 0 ? (netProfit / cashNeeded) * 100 : 0;
   return {
@@ -922,7 +924,10 @@ function toPlannedTrip(params: {
           outboundRevenue,
           outboundProfit,
           noOutboundReason: out.noOutboundReason,
+          inboundCost: params.bag.totalCost,
           inboundProfit: params.bag.grossProfit,
+          buyHereCash,
+          carryFlightCash,
         }
       : {}),
   };
@@ -1163,7 +1168,10 @@ export function generateTravelPlan(
       if (twoWayEnabled && currentCarryItems.length > 0) {
         plannedCurrent.currentCarryItems = currentCarryItems;
         plannedCurrent.currentCarryRevenue = currentCarryRevenue;
-        plannedCurrent.totalCashNeeded = Math.max(0, bag.totalCost - currentCarryRevenue);
+        plannedCurrent.buyHereCash = 0;
+        plannedCurrent.carryFlightCash = Math.max(0, bag.totalCost - currentCarryRevenue);
+        plannedCurrent.inboundCost = bag.totalCost;
+        plannedCurrent.totalCashNeeded = plannedCurrent.carryFlightCash;
       }
       trips.push(plannedCurrent);
       startOffset = fullDur;
