@@ -26,6 +26,7 @@ body {
   min-height: 100vh;
   max-width: 100%;
   overflow-x: clip;
+  scrollbar-gutter: stable;
   font-size: 15px;
   line-height: 1.45;
 }
@@ -67,23 +68,33 @@ input[type='range'].tt-slider {
   background: #262b35;
   outline: none;
   cursor: pointer;
+  touch-action: pan-y;
 }
 input[type='range'].tt-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  width: 15px;
-  height: 15px;
+  width: 16px;
+  height: 16px;
   border-radius: 50%;
   background: #eceef2;
   border: 2px solid #0b0c0e;
   box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.25);
   cursor: pointer;
+  transition: transform 0.1s ease, box-shadow 0.1s ease;
+}
+input[type='range'].tt-slider:active::-webkit-slider-thumb {
+  transform: scale(1.12);
+  box-shadow: 0 0 0 4px rgba(236, 238, 242, 0.16);
 }
 input[type='range'].tt-slider::-moz-range-thumb {
-  width: 15px;
-  height: 15px;
+  width: 16px;
+  height: 16px;
   border-radius: 50%;
   background: #eceef2;
   border: 2px solid #0b0c0e;
   cursor: pointer;
+  transition: transform 0.1s ease;
+}
+input[type='range'].tt-slider:active::-moz-range-thumb {
+  transform: scale(1.12);
 }
