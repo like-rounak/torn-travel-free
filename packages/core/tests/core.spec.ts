@@ -1,0 +1,537 @@
+import { describe, expect, it } from 'vitest';
+import {
+  COUNTRY_CODES,
+  DEFAULT_PLANNER_SETTINGS,
+  classifyItemCategory,
+  computeAdjustedConfidence,
+  computeDeadlines,
+  computeMaxRoundTripMinutes,
+  computeTimelineIndicators,
+  decryptApiKey,
+  encryptApiKey,
+  generateStockForecastSeries,
+  generateTravelPlan,
+  getEffectiveCapacity,
+  getOneWayFlightMinutes,
+  maskApiKey,
+  mergeStockSources,
+  normalizeTravelSource,
+  normalizeWeav3rPrices,
+  parseTornProfileStatus,
+  predictStockAtTime,
+  resolveCountryCode,
+  resolveEffectiveSellPrice,
+  snapToQuarterHourUtc,
+  solveCountryBag,
+  solveCountryOutbound,
+  buildOutboundByCountry,
+  computeTwoWayTradePlan,
+  classifyTripOutcome,
+  bucketDataAgeMinutes,
+  bucketPredictedStock,
+  floorTo15MinUtcIso,
+  tornItemImageUrl,
+  type ForeignSellCatalogItem,
+  type PlayerTimingState,
+  type TravelMarketItem,
+} from '@torn-travel/core';
+
+const NOW = Date.parse('2026-12-29T10:00:00.000Z');
+
+function makeItem(overrides: Partial<TravelMarketItem> = {}): TravelMarketItem {
+  return {
+    country_code: 'swi',
+    country_name: 'Switzerland',
+    country_short_name: 'Switzerland',
+    country_tier: 2,
+    flag_emoji: '',
+    standard_min: 166,
+    airstrip_min: 116,
+    private_min: 83,
+    business_min: 50,
+    flight_fee: 0,
+    country_sort_order: 6,
+    item_id: 273,
+    item_name: 'Chamois Plushie',
+    category: 'plushie',
+    is_contraband: false,
+    stock: 500,
+    cost: 400,
+    source: 'merged',
+    source_updated_at: new Date(NOW - 60_000).toISOString(),
+    next_restock_at: null,
+    last_changed_at: new Date(NOW - 60_000).toISOString(),
+    stock_updated_at: new Date(NOW - 60_000).toISOString(),
+    market_price: 20_400,
+    bazaar_average: null,
+    lowest_price: null,
+    trader_price: null,
+    flightclub_price: null,
+    city_shop_price: null,
+    total_bazaars: 5,
+    price_updated_at: new Date(NOW - 60_000).toISOString(),
+    avg_drain_per_min: 1,
+    avg_restock_qty: 200,
+    avg_restock_interval_min: 180,
+    last_restock_at: null,
+    last_sellout_at: null,
+    predicted_next_restock_at: null,
+    predicted_sellout_at: null,
+    restock_samples: 10,
+    drain_samples: 10,
+    confidence: 0.8,
+    ...overrides,
+  };
+}
+
+describe('constants & travel utilities', () => {
+  it('resolves country codes, item categories, and image URLs', () => {
+    expect(COUNTRY_CODES.length).toBe(11);
+    expect(resolveCountryCode('United Kingdom')).toBe('uni');
+    expect(resolveCountryCode('Cayman Islands')).toBe('cay');
+    expect(resolveCountryCode('Nonexistent')).toBeNull();
+    expect(classifyItemCategory(266)).toBe('plushie');
+    expect(classifyItemCategory(260)).toBe('flower');
+    expect(classifyItemCategory(206)).toBe('drug');
+    expect(tornItemImageUrl(206)).toContain('/206/large.png');
+  });
+
+  it('applies Mailing Yourself Abroad book (-25%) and floor >= 1m', () => {
+    expect(getOneWayFlightMinutes('swi', 'business', false)).toBe(50);
+    expect(getOneWayFlightMinutes('swi', 'business', true)).toBe(38);
+    expect(() => getOneWayFlightMinutes('zzz' as never, 'business', false)).toThrow(/Unknown country/);
+  });
+
+  it('parses Torn perks, suitcases, WLT/PI, BCT, company specials, and level', () => {
+    const parsed = parseTornProfileStatus({
+      player_id: 3815420,
+      name: 'Lithium69',
+      level: 50,
+      donator: 1,
+      property: 'Private Island',
+      money_onhand: 500_000,
+      status: { state: 'Traveling', description: 'Traveling to Switzerland' },
+      travel: { destination: 'Switzerland', time_left: 600, timestamp: 1_800_000_000, method: 'Business' },
+      property_perks: ['+ Airstrip'],
+      enhancer_perks: ['+ 3 travel items (Large Suitcase)'],
+      faction_perks: ['+ 10 travel item capacity'],
+      job_perks: ['+ 5 plushie carrying capacity', 'Free business class flights'],
+      book_perks: ['Mailing Yourself Abroad: -25% travel time', 'Smuggling for Beginners'],
+      cooldowns: { drug: 1200, medical: 300, booster: 600 },
+      energy: { current: 50, maximum: 150, increment: 5, interval: 600 },
+      nerve: { current: 10, maximum: 55, increment: 1, interval: 300 },
+    });
+    expect(parsed.level).toBe(50);
+    expect(parsed.capacityHint).toBe(38); // 10 + 5 (PI) + 3 (suit) + 10 (fac) + 10 (book)
+    expect(parsed.companySpecialHint).toBe('plushies');
+    expect(parsed.travelMethodHint).toBe('business');
+    expect(parsed.mailingBookHint).toBe(true);
+    expect(parsed.freeBctHint).toBe(true);
+    expect(parsed.currentTravel.status).toBe('flying_to');
+    expect(parsed.currentTravel.countryCode).toBe('swi');
+    expect(parsed.timing?.energyMax).toBe(150);
+
+    const returning = parseTornProfileStatus({
+      player_id: 1,
+      name: 'Back',
+      status: { state: 'Traveling', description: 'Returning to Torn from Mexico' },
+      travel: { destination: 'Torn', time_left: 300 },
+    });
+    expect(returning.currentTravel.status).toBe('returning');
+    expect(returning.currentTravel.countryCode).toBe('mex');
+
+    const abroad = parseTornProfileStatus({
+      player_id: 2,
+      name: 'Away',
+      status: { state: 'Abroad', description: 'In Japan' },
+    });
+    expect(abroad.currentTravel.status).toBe('in_abroad');
+    expect(abroad.currentTravel.countryCode).toBe('jap');
+  });
+});
+
+describe('normalizer', () => {
+  it('merges Prombot and YATA preferring fresher timestamps and preserving nextRestock', () => {
+    const merged = mergeStockSources(
+      {
+        timestamp: 1000,
+        stocks: {
+          swi: {
+            update: 1000,
+            stocks: [{ id: 273, name: 'Chamois', quantity: 100, cost: 400, nextRestock: '2026-12-29T12:00:00.000Z' }],
+          },
+          bad: { update: 1000, stocks: [{ id: 1, quantity: 1 }] },
+        },
+      },
+      {
+        timestamp: 2000,
+        stocks: {
+          swi: {
+            update: 2000,
+            stocks: [{ id: 273, name: 'Item #273', quantity: 55, cost: 400 }],
+          },
+        },
+      },
+    );
+    expect(merged).toHaveLength(1);
+    expect(merged[0].source).toBe('merged');
+    expect(merged[0].stock).toBe(55);
+    expect(merged[0].next_restock_at).toBe('2026-12-29T12:00:00.000Z');
+  });
+
+  it('handles empty/invalid payloads in normalizeTravelSource and normalizeWeav3rPrices', () => {
+    expect(normalizeTravelSource('prombot', null)).toEqual([]);
+    expect(normalizeWeav3rPrices(null)).toEqual([]);
+    const prices = normalizeWeav3rPrices({
+      items: [
+        { item_id: 0, market_price: 10 },
+        { item_id: 206, item_name: 'Xanax', market_price: 840000.4, bazaar_average: 835000, lowest_price: 830000, total_bazaars: 12 },
+      ],
+    });
+    expect(prices).toHaveLength(1);
+    expect(prices[0].market_price).toBe(840000);
+    expect(prices[0].total_bazaars).toBe(12);
+  });
+});
+
+describe('crypto utilities', () => {
+  it('encrypts, decrypts, rejects tampered/short secrets, and masks keys', async () => {
+    const secret = 'this-is-a-strong-test-secret-key';
+    const enc = await encryptApiKey('AbCdEfGh12345678', secret);
+    expect(enc.ciphertext).not.toContain('AbCdEfGh');
+    expect(await decryptApiKey(enc, secret)).toBe('AbCdEfGh12345678');
+    await expect(decryptApiKey({ ...enc, tag: btoa('0123456789abcdef') }, secret)).rejects.toThrow();
+    await expect(encryptApiKey('abc', 'short')).rejects.toThrow(/16 characters/);
+    expect(maskApiKey('1234')).toBe('••••');
+    expect(maskApiKey('AbCdEf12')).toBe('Ab••••12');
+  });
+});
+
+describe('telemetry classification', () => {
+  it('buckets stock, age, and time intervals and classifies all 4 trip outcomes', () => {
+    expect(bucketPredictedStock(null)).toBe('unknown');
+    expect(bucketPredictedStock(0)).toBe('0');
+    expect(bucketPredictedStock(20)).toBe('1-25');
+    expect(bucketPredictedStock(80)).toBe('26-100');
+    expect(bucketPredictedStock(300)).toBe('101-500');
+    expect(bucketPredictedStock(999)).toBe('500+');
+    expect(bucketDataAgeMinutes(-1)).toBe('unknown');
+    expect(bucketDataAgeMinutes(1)).toBe('0-2m');
+    expect(bucketDataAgeMinutes(4)).toBe('3-5m');
+    expect(bucketDataAgeMinutes(12)).toBe('6-15m');
+    expect(bucketDataAgeMinutes(25)).toBe('16m+');
+    expect(floorTo15MinUtcIso(Date.parse('2026-12-29T10:14:59Z'))).toBe('2026-12-29T10:00:00.000Z');
+
+    const base = {
+      countryCode: 'swi' as const,
+      suggestedItemId: 273,
+      predictedStock: 120,
+      dataAgeMin: 3,
+      plannerMode: 'classic' as const,
+      travelMethod: 'business' as const,
+      preTripItemIds: [1],
+      startedAtMs: NOW,
+    };
+    expect(classifyTripOutcome(base, [1, 273], NOW).outcome).toBe('hit');
+    expect(classifyTripOutcome(base, [1, 274], NOW).outcome).toBe('miss_replaced');
+    expect(classifyTripOutcome(base, [1, 273, 274], NOW).outcome).toBe('partial_split');
+    expect(classifyTripOutcome(base, [1], NOW).outcome).toBe('miss_empty');
+  });
+});
+
+describe('planner algorithms & forecasting', () => {
+  it('snaps to quarter hour and calibrates confidence by CV stability', () => {
+    expect(snapToQuarterHourUtc(Date.parse('2026-12-29T10:08:00Z'))).toBe(Date.parse('2026-12-29T10:15:00Z'));
+    expect(computeAdjustedConfidence(0, 60, 5)).toBe(0);
+    expect(computeAdjustedConfidence(10, 60, null)).toBe(0.5);
+    expect(computeAdjustedConfidence(10, 60, 0)).toBe(1);
+    expect(computeAdjustedConfidence(10, 60, 60)).toBeLessThan(0.5);
+  });
+
+  it('resolves sell prices prioritizing city shop & Flight Club in auto mode and applies 5% market tax', () => {
+    const item = makeItem({
+      market_price: 100_000,
+      city_shop_price: 96_000,
+      flightclub_price: 95_000,
+      trader_price: 94_000,
+      bazaar_average: 92_000,
+    });
+    expect(resolveEffectiveSellPrice(item, 'auto', true)).toEqual({
+      rawPrice: 96_000,
+      effectivePrice: 96_000,
+      resolvedSource: 'city_shop',
+    });
+    expect(resolveEffectiveSellPrice(item, 'market_price', true)).toEqual({
+      rawPrice: 100_000,
+      effectivePrice: 95_000,
+      resolvedSource: 'market_price',
+    });
+    const empty = makeItem({ market_price: null, bazaar_average: null, lowest_price: null, trader_price: null, flightclub_price: null, city_shop_price: null });
+    expect(resolveEffectiveSellPrice(empty, 'auto', false).effectivePrice).toBe(0);
+  });
+
+  it('predicts sawtooth restock waves and generates sparkline forecast points', () => {
+    const item = makeItem({
+      stock: 0,
+      avg_drain_per_min: 5,
+      avg_restock_qty: 200,
+      avg_restock_interval_min: 60,
+      predicted_next_restock_at: new Date(NOW + 30 * 60_000).toISOString(),
+    });
+    expect(predictStockAtTime(item, NOW + 15 * 60_000, NOW).status).toBe('out_of_stock');
+    expect(predictStockAtTime(item, NOW + 35 * 60_000, NOW).stock).toBe(175);
+    const pts = generateStockForecastSeries(item, NOW, NOW + 180 * 60_000, NOW);
+    expect(pts.some((p) => p.isRestock && p.stock === 200)).toBe(true);
+    expect(generateStockForecastSeries(item, NOW, NOW - 1000, NOW)).toEqual([]);
+  });
+
+  it('computes energy/nerve waste limits, deadlines, and all transparent timeline indicators', () => {
+    const timing: PlayerTimingState = {
+      isDonator: true,
+      energyMax: 150,
+      energyCurrent: 100,
+      energyIncrement: 5,
+      energyIntervalSec: 600,
+      nerveMax: 55,
+      nerveCurrent: 45,
+      nerveIncrement: 1,
+      nerveIntervalSec: 300,
+      drugCooldownSec: 3600,
+      medicalCooldownSec: 1800,
+      boosterCooldownSec: 5400,
+      ocReadyAtIso: new Date(NOW + 2 * 3600_000).toISOString(),
+      rankedWarStartAtIso: new Date(NOW + 3 * 3600_000).toISOString(),
+    };
+    const settings = {
+      ...DEFAULT_PLANNER_SETTINGS,
+      wasteEnergyLimit: 0,
+      wasteNerveLimit: 0,
+      returnBefore: {
+        ...DEFAULT_PLANNER_SETTINGS.returnBefore,
+        drug: { enabled: true, leewayMinutes: -5 },
+      },
+    };
+    expect(computeMaxRoundTripMinutes(settings, timing)).toBe(275); // min(300, 275)
+    const deadlines = computeDeadlines(settings, timing, NOW, NOW + 6 * 3600_000);
+    expect(deadlines).toHaveLength(1);
+    expect(deadlines[0].key).toBe('drug');
+    expect(deadlines[0].offsetMin).toBe(55);
+    const indicators = computeTimelineIndicators(settings, timing, NOW, NOW + 6 * 3600_000);
+    expect(indicators.length).toBeGreaterThanOrEqual(7);
+    expect(indicators.find((i) => i.key === 'drug')?.isEnforced).toBe(true);
+    expect(indicators.find((i) => i.key === 'medical')?.isEnforced).toBe(false);
+    expect(indicators.find((i) => i.key === 'energyFull')).toBeTruthy();
+    expect(indicators.find((i) => i.key === 'nerveFull')).toBeTruthy();
+  });
+
+  it('guards paused restock departures against both -3% fast and +3% slow flights', () => {
+    const items = [
+      makeItem({ item_id: 273, cost: 400, market_price: 20_400, stock: 500 }),
+      makeItem({
+        item_id: 274,
+        item_name: 'Panda Plushie',
+        cost: 400,
+        market_price: 100_400,
+        stock: 0,
+        avg_drain_per_min: 2,
+        avg_restock_qty: 200,
+        avg_restock_interval_min: 180,
+        predicted_next_restock_at: new Date(NOW + 65 * 60_000).toISOString(),
+      }),
+    ];
+    const plan = generateTravelPlan(
+      items,
+      {
+        ...DEFAULT_PLANNER_SETTINGS,
+        capacity: 28,
+        bagMode: 'single',
+        travelMethod: 'business',
+        autoShiftHours: 2,
+        preferredEndLocation: 'abroad',
+        enabledCountries: ['swi'],
+        respectAbroadStock: true,
+        allowPausesForRestock: true,
+      },
+      NOW,
+    );
+    const t = plan.trips[0];
+    expect(t?.waitMinutes).toBe(17);
+    // Earliest possible arrival (-3% of 50m = 48m) must land >= restock tick (65m)
+    const departOffset = (Date.parse(t.departAt) - NOW) / 60_000;
+    expect(departOffset + 48).toBeGreaterThanOrEqual(65);
+    // Latest possible arrival (+3% = 52m) must still have stock > 0
+    expect(predictStockAtTime(items[1], Date.parse(t.departAt) + 52 * 60_000, NOW).stock).toBeGreaterThan(0);
+  });
+
+  it('handles Flower/Toy Shop +5 bonus slots, mixed-bag knapsack, and rehab trip', () => {
+    expect(getEffectiveCapacity(10, 'plushie', 'plushies')).toBe(15);
+    expect(getEffectiveCapacity(10, 'flower', 'plushies')).toBe(10);
+
+    const a = makeItem({ item_id: 1, cost: 100_000, market_price: 130_000 });
+    const b = makeItem({ item_id: 2, cost: 10_000, market_price: 20_000, category: 'flower' });
+    const evals = [a, b].map((item) => ({
+      key: `swi:${item.item_id}`,
+      item,
+      oneWayMinutes: 50,
+      roundTripMinutes: 102,
+      effectiveCapacity: 10,
+      maxAffordableQty: 10,
+      buyCost: item.cost,
+      rawSellPrice: item.market_price!,
+      effectiveSellPrice: item.market_price!,
+      resolvedSellSource: 'market_price' as const,
+      unitProfit: item.market_price! - item.cost,
+      tripProfit: (item.market_price! - item.cost) * 10,
+      roiPercent: ((item.market_price! - item.cost) / item.cost) * 100,
+      profitPerHour: 1000,
+      fitsInWindow: true,
+      stockStatus: 'in_stock' as const,
+      predictedStockOnLanding: 500,
+      isBlacklisted: false,
+      isEnabled: true,
+    }));
+    const bag = solveCountryBag(
+      evals.map((evalItem) => ({ evalItem, availableStock: 500, stockNote: null })),
+      { ...DEFAULT_PLANNER_SETTINGS, capacity: 10, bagMode: 'mixed', companySpecial: 'flowers' },
+      100_000,
+    );
+    // Spending 100k on 10x item b ($100K profit) beats 1x item a ($30K profit)
+    expect(bag.items[0].itemId).toBe(2);
+    expect(bag.items[0].qty).toBe(10);
+    expect(bag.grossProfit).toBe(100_000);
+
+    const rehabPlan = generateTravelPlan(
+      [makeItem({ country_code: 'swi', stock: 500 })],
+      { ...DEFAULT_PLANNER_SETTINGS, rehabTrip: true, travelMethod: 'business', autoShiftHours: 4, enabledCountries: ['swi'] },
+      NOW,
+    );
+    expect(rehabPlan.trips[0]?.isRehab).toBe(true);
+  });
+
+  it('solves outbound two-way trading respecting daily city buy cap and excluding non-packable items', () => {
+    const catalog: ForeignSellCatalogItem[] = [
+      {
+        country_code: 'uni',
+        country_name: 'United Kingdom',
+        item_id: 206,
+        item_name: 'Xanax',
+        category: 'drug',
+        shop_name: 'Black Market',
+        is_black_market: true,
+        shop_buy_price: 900_000,
+        static_sell_price: 880_000,
+        live_cost: 900_000,
+        live_stock: 10,
+        market_price: 840_000,
+        bazaar_average: 830_000,
+        lowest_price: 825_000,
+        city_buy_price: 800_000,
+        city_buy_shop_name: 'Pharmacy',
+        market_updated_at: null,
+        bazaar_updated_at: null,
+        catalog_updated_at: new Date(NOW).toISOString(),
+      },
+      {
+        country_code: 'uni',
+        country_name: 'United Kingdom',
+        item_id: 421, // Large Suitcase (non-packable)
+        item_name: 'Large Suitcase',
+        category: 'other',
+        shop_name: 'Shop',
+        is_black_market: false,
+        shop_buy_price: 100,
+        static_sell_price: 500,
+        live_cost: null,
+        live_stock: null,
+        market_price: 100,
+        bazaar_average: null,
+        lowest_price: null,
+        city_buy_price: null,
+        city_buy_shop_name: null,
+        market_updated_at: null,
+        bazaar_updated_at: null,
+        catalog_updated_at: new Date(NOW).toISOString(),
+      },
+    ];
+    const byCountry = buildOutboundByCountry(catalog, DEFAULT_PLANNER_SETTINGS);
+    const leg = solveCountryOutbound(byCountry.get('uni') ?? [], { ...DEFAULT_PLANNER_SETTINGS, capacity: 10 }, 'best_bulk', null, true, 3);
+    expect(leg.cityQtyUsed).toBe(3);
+    expect(leg.profit).toBe(3 * (900_000 - 800_000));
+
+    const emptyLeg = solveCountryOutbound([], DEFAULT_PLANNER_SETTINGS, 'market_price', null, true);
+    expect(emptyLeg.noOutboundReason).toContain('Fly empty');
+
+    // Cash-constrained outbound mixed-bag + all buy source modes + generateTwoWayPlan
+    const twoWayCatalog: ForeignSellCatalogItem[] = [
+      ...catalog,
+      {
+        country_code: 'uni',
+        country_name: 'United Kingdom',
+        item_id: 266,
+        item_name: 'Nessie Plushie',
+        category: 'plushie',
+        shop_name: 'Gift Shop',
+        is_black_market: false,
+        shop_buy_price: null,
+        static_sell_price: 25_000,
+        live_cost: null,
+        live_stock: null,
+        market_price: 15_000,
+        bazaar_average: 14_000,
+        lowest_price: 13_000,
+        city_buy_price: 12_000,
+        city_buy_shop_name: 'Bits n Bobs',
+        market_updated_at: null,
+        bazaar_updated_at: null,
+        catalog_updated_at: new Date(NOW).toISOString(),
+      },
+    ];
+    const twoWayByCountry = buildOutboundByCountry(twoWayCatalog, DEFAULT_PLANNER_SETTINGS);
+    const constrained = solveCountryOutbound(
+      twoWayByCountry.get('uni') ?? [],
+      { ...DEFAULT_PLANNER_SETTINGS, capacity: 10, companySpecial: 'plushies' },
+      'best_bulk',
+      1_650_000,
+      true,
+      5,
+    );
+    expect(constrained.items.length).toBeGreaterThanOrEqual(1);
+    expect(constrained.totalCost).toBeLessThanOrEqual(1_650_000);
+
+    expect(
+      solveCountryOutbound(twoWayByCountry.get('uni') ?? [], DEFAULT_PLANNER_SETTINGS, 'bazaar_average', null, false).profit,
+    ).toBeGreaterThan(0);
+    expect(
+      solveCountryOutbound(twoWayByCountry.get('uni') ?? [], DEFAULT_PLANNER_SETTINGS, 'lowest_price', null, false).profit,
+    ).toBeGreaterThan(0);
+    expect(
+      solveCountryOutbound(twoWayByCountry.get('uni') ?? [], DEFAULT_PLANNER_SETTINGS, 'city_buy', null, true, 2).cityQtyUsed,
+    ).toBe(2);
+    expect(
+      solveCountryOutbound(twoWayByCountry.get('uni') ?? [], DEFAULT_PLANNER_SETTINGS, 'market_price', 1, true).noOutboundReason,
+    ).toContain('insufficient cash');
+
+    const inboundUni = [
+      makeItem({
+        country_code: 'uni',
+        country_name: 'United Kingdom',
+        country_short_name: 'UK',
+        item_id: 266,
+        item_name: 'Nessie Plushie',
+        cost: 200,
+        market_price: 40_000,
+        stock: 500,
+      }),
+    ];
+    const twoWayPlan = computeTwoWayTradePlan(
+      inboundUni,
+      twoWayCatalog,
+      { ...DEFAULT_PLANNER_SETTINGS, capacity: 10, travelMethod: 'business', enabledCountries: ['uni'], autoShiftHours: 4 },
+      NOW,
+      { outboundBuySource: 'best_bulk', respectCityBuyCap: true },
+    );
+    expect(twoWayPlan.options.length).toBe(1);
+    expect(twoWayPlan.options[0].outboundProfit).toBeGreaterThan(0);
+    expect(twoWayPlan.options[0].totalProfit).toBeGreaterThan(twoWayPlan.options[0].inboundProfit);
+  });
+});

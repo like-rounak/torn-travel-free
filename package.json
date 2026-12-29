@@ -11,8 +11,18 @@
     "dev:worker": "pnpm --filter @torn-travel/worker dev",
     "build": "pnpm -r build",
     "typecheck": "pnpm -r typecheck",
-    "test": "pnpm --filter @torn-travel/core test",
+    "test": "pnpm --filter @torn-travel/core test && vitest run",
+    "test:coverage": "pnpm --filter @torn-travel/core test && vitest run --coverage",
     "seed": "pnpm --filter @torn-travel/core seed",
     "lint": "pnpm --filter @torn-travel/web lint"
+  },
+  "devDependencies": {
+    "@testing-library/jest-dom": "^8.0.0",
+    "@testing-library/react": "^16.3.3",
+    "@testing-library/user-event": "^14.6.15",
+    "@vitejs/plugin-react": "^6.4.0",
+    "@vitest/coverage-v8": "^5.1.2",
+    "jsdom": "^31.3.0",
+    "vitest": "^5.1.2"
   }
 }

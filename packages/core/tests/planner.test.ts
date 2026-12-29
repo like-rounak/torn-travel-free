@@ -863,6 +863,145 @@ describe('timeline indicators, confidence calibration & active carried bag', () 
   });
 });
 
+describe('pause for next trip restock', () => {
+  const now = Date.parse('2026-12-29T10:00:00.000Z');
+  const items: TravelMarketItem[] = [
+    makeItem({
+      country_code: 'swi',
+      country_name: 'Switzerland',
+      country_short_name: 'Switzerland',
+      country_tier: 2,
+      standard_min: 166,
+      airstrip_min: 116,
+      private_min: 83,
+      business_min: 50,
+      item_id: 273,
+      item_name: 'Chamois Plushie',
+      category: 'plushie',
+      stock: 500,
+      cost: 400,
+      market_price: 20_400, // $20K unit profit -> $560K/trip
+    }),
+    makeItem({
+      country_code: 'swi',
+      country_name: 'Switzerland',
+      country_short_name: 'Switzerland',
+      country_tier: 2,
+      standard_min: 166,
+      airstrip_min: 116,
+      private_min: 83,
+      business_min: 50,
+      item_id: 274,
+      item_name: 'Panda Plushie',
+      category: 'plushie',
+      stock: 0, // Out of stock right now
+      cost: 400,
+      market_price: 100_400, // $100K unit profit -> $2.8M/trip once restocked!
+      avg_drain_per_min: 2,
+      avg_restock_qty: 200,
+      avg_restock_interval_min: 180,
+      predicted_next_restock_at: new Date(now + 65 * 60_000).toISOString(), // Restocks 15m after a 50m flight departing now
+    }),
+  ];
+
+  it('pauses in Torn to catch a higher-profit restock only when allowPausesForRestock is enabled', () => {
+    const withoutPause = generateTravelPlan(
+      items,
+      {
+        ...DEFAULT_PLANNER_SETTINGS,
+        capacity: 28,
+        bagMode: 'single',
+        travelMethod: 'business',
+        autoShiftHours: 2,
+        preferredEndLocation: 'abroad',
+        enabledCountries: ['swi'],
+        respectAbroadStock: true,
+        allowPausesForRestock: false,
+      },
+      now,
+    );
+    const withPause = generateTravelPlan(
+      items,
+      {
+        ...DEFAULT_PLANNER_SETTINGS,
+        capacity: 28,
+        bagMode: 'single',
+        travelMethod: 'business',
+        autoShiftHours: 2,
+        preferredEndLocation: 'abroad',
+        enabledCountries: ['swi'],
+        respectAbroadStock: true,
+        allowPausesForRestock: true,
+      },
+      now,
+    );
+
+    // Without pause: leaves immediately for Chamois ($560K)
+    assert.equal(withoutPause.trips[0]?.items[0]?.itemId, 273);
+    assert.equal(withoutPause.trips[0]?.waitMinutes ?? 0, 0);
+
+    // With pause: waits 17m in Torn (15m nominal + 2m -3% fast-flight buffer),
+    // guaranteeing even a 48m fast flight lands at or after the 65m Panda restock ($2.8M > $560K).
+    assert.equal(withPause.trips[0]?.items[0]?.itemId, 274);
+    assert.equal(withPause.trips[0]?.waitMinutes, 17);
+    assert.equal(withPause.trips[0]?.departAt, new Date(now + 17 * 60_000).toISOString());
+    assert.ok(withPause.summary.totalProfit > withoutPause.summary.totalProfit);
+    assert.match(withPause.trips[0]?.note ?? '', /Wait 17m for restock/);
+  });
+
+  it('does not pause when waiting cannot increase profit or respectAbroadStock is off', () => {
+    const tightWindow = generateTravelPlan(
+      items,
+      {
+        ...DEFAULT_PLANNER_SETTINGS,
+        capacity: 28,
+        bagMode: 'single',
+        travelMethod: 'business',
+        autoShiftHours: 1, // 60m horizon -> waiting 15m + 50m flight = 65m (does not fit!)
+        preferredEndLocation: 'abroad',
+        enabledCountries: ['swi'],
+        respectAbroadStock: true,
+        allowPausesForRestock: true,
+      },
+      now,
+    );
+    assert.equal(tightWindow.trips[0]?.items[0]?.itemId, 273);
+    assert.equal(tightWindow.trips[0]?.waitMinutes ?? 0, 0);
+
+    const ignoreStock = generateTravelPlan(
+      items,
+      {
+        ...DEFAULT_PLANNER_SETTINGS,
+        capacity: 28,
+        bagMode: 'single',
+        travelMethod: 'business',
+        autoShiftHours: 2,
+        preferredEndLocation: 'abroad',
+        enabledCountries: ['swi'],
+        respectAbroadStock: false,
+        allowPausesForRestock: true,
+      },
+      now,
+    );
+    assert.equal(ignoreStock.trips[0]?.items[0]?.itemId, 274);
+    assert.equal(ignoreStock.trips[0]?.waitMinutes ?? 0, 0);
+  });
+});
+
+describe('new player Level 15 defaults & level parsing', () => {
+  it('defaults to Travel 2.0 Level 15 base capacity (10) and standard flights', () => {
+    assert.equal(DEFAULT_PLANNER_SETTINGS.capacity, 10);
+    assert.equal(DEFAULT_PLANNER_SETTINGS.travelMethod, 'standard');
+  });
+
+  it('parses player level from Torn profile payload', () => {
+    const low = parseTornProfileStatus({ player_id: 123, name: 'Newbie', level: 12, status: { state: 'Okay' } });
+    const high = parseTornProfileStatus({ player_id: 456, name: 'Flyer', level: 42, status: { state: 'Okay' } });
+    assert.equal(low.level, 12);
+    assert.equal(high.level, 42);
+  });
+});
+
 describe('Max. cash per trip (infinite vs wallet cashOnHand)', () => {
   const now = Date.parse('2026-12-29T10:00:00.000Z');
   const items: TravelMarketItem[] = [
@@ -965,5 +1104,89 @@ describe('Max. cash per trip (infinite vs wallet cashOnHand)', () => {
     // Subsequent trip from Torn uses ∞ -> full 28x Large Suitcase
     assert.equal(plan.trips[1]?.items[0]?.itemId, 421);
     assert.equal(plan.trips[1]?.items[0]?.qty, 28);
+  });
+});
+
+describe('BETA cash split (buy in Torn vs carry on flight)', () => {
+  const now = Date.parse('2026-12-29T10:00:00.000Z');
+  const plushItems: TravelMarketItem[] = [
+    makeItem({
+      country_code: 'uni',
+      country_name: 'United Kingdom',
+      country_short_name: 'UK',
+      country_tier: 2,
+      standard_min: 151,
+      airstrip_min: 106,
+      private_min: 76,
+      business_min: 45,
+      item_id: 266,
+      item_name: 'Nessie Plushie',
+      category: 'plushie',
+      stock: 500,
+      cost: 20_000, // 10 × $20K = $200K inbound cost
+      market_price: 60_000,
+    }),
+  ];
+
+  const mkCatalog = (sellPrice: number) => [
+    {
+      country_code: 'uni' as const,
+      country_name: 'United Kingdom',
+      item_id: 206,
+      item_name: 'Xanax',
+      category: 'drug' as const,
+      shop_name: 'Black Market',
+      is_black_market: true,
+      shop_buy_price: sellPrice,
+      static_sell_price: sellPrice,
+      live_cost: sellPrice,
+      live_stock: 10,
+      market_price: 10_000, // 10 × $10K = $100K buy-here cost
+      bazaar_average: null,
+      lowest_price: null,
+      city_buy_price: null,
+      city_buy_shop_name: null,
+      market_updated_at: null,
+      bazaar_updated_at: null,
+      catalog_updated_at: new Date(now).toISOString(),
+    },
+  ];
+
+  it('sets carryFlightCash to 0 when outbound sale proceeds cover the full return load', () => {
+    const plan = generateTravelPlan(
+      plushItems,
+      {
+        ...DEFAULT_PLANNER_SETTINGS,
+        capacity: 10,
+        travelMethod: 'business',
+        autoShiftHours: 4,
+        enabledCountries: ['uni'],
+      },
+      now,
+      { foreignCatalog: mkCatalog(25_000) }, // 10 × $25K = $250K rev >= $200K inbound!
+    );
+    const t = plan.trips[0];
+    assert.equal(t.buyHereCash, 100_000);
+    assert.equal(t.carryFlightCash, 0);
+    assert.equal(t.totalCashNeeded, 100_000);
+  });
+
+  it('splits partial shortfall into buyHereCash and carryFlightCash', () => {
+    const plan = generateTravelPlan(
+      plushItems,
+      {
+        ...DEFAULT_PLANNER_SETTINGS,
+        capacity: 10,
+        travelMethod: 'business',
+        autoShiftHours: 4,
+        enabledCountries: ['uni'],
+      },
+      now,
+      { foreignCatalog: mkCatalog(15_000) }, // 10 × $15K = $150K rev < $200K inbound -> fly $50K!
+    );
+    const t = plan.trips[0];
+    assert.equal(t.buyHereCash, 100_000);
+    assert.equal(t.carryFlightCash, 50_000);
+    assert.equal(t.totalCashNeeded, 150_000);
   });
 });

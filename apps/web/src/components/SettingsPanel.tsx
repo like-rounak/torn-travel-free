@@ -642,6 +642,29 @@ export const SettingsPanel = memo(function SettingsPanel({
               className="h-4 w-4 accent-[#3b82f6]"
             />
           </label>
+          <label
+            className={`flex items-start justify-between gap-2 pl-3 text-[12px] ${
+              settings.respectAbroadStock
+                ? 'cursor-pointer text-[#9aa3b2] hover:text-[#eceef2]'
+                : 'cursor-not-allowed text-[#555d6e]'
+            }`}
+          >
+            <div>
+              <div>Include pauses for next trip</div>
+              <div className="text-[11px] text-[#677080]">
+                {settings.respectAbroadStock
+                  ? 'Waits in Torn when a restock increases profit.'
+                  : 'Requires Respect abroad stock.'}
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={settings.allowPausesForRestock}
+              disabled={!settings.respectAbroadStock}
+              onChange={(e) => onChange({ allowPausesForRestock: e.target.checked })}
+              className="mt-0.5 h-4 w-4 accent-[#3b82f6] disabled:opacity-40"
+            />
+          </label>
           <label className="flex cursor-pointer items-start justify-between gap-2 text-[#9aa3b2] hover:text-[#eceef2]">
             <div>
               <div>Rehab trip</div>

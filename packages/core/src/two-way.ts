@@ -91,6 +91,7 @@ function solveOutboundBag(
   companySpecial: PlannerSettings['companySpecial'],
   cashBudget: number | null,
   respectCityBuyCap: boolean,
+  cityBuyRemaining: number = MAX_CITY_SHOP_BUY_PER_DAY,
 ): OutboundBagItem[] {
   const profitable = candidates
     .filter((c) => c.unitProfit > 0 && c.maxQty > 0)
@@ -108,7 +109,7 @@ function solveOutboundBag(
     let generalLeft = Math.max(1, Math.floor(baseCapacity));
     let bonusLeft = bonusCat ? 5 : 0;
     let cashLeft = cashBudget === null ? Infinity : Math.max(0, cashBudget);
-    let cityBuyLeft = respectCityBuyCap ? MAX_CITY_SHOP_BUY_PER_DAY : Infinity;
+    let cityBuyLeft = respectCityBuyCap ? Math.max(0, cityBuyRemaining) : Infinity;
     const alloc = new Map<number, number>();
 
     const take = (c: OutboundCandidate, desired: number) => {
@@ -288,6 +289,7 @@ export function solveCountryOutbound(
     settings.companySpecial,
     cashBudget !== null ? Math.max(0, cashBudget) : null,
     respectCityBuyCap,
+    cityBuyRemaining,
   );
   if (items.length === 0) {
     return {

@@ -231,6 +231,7 @@ export interface PlannerSettings {
   autoShiftHours: number;
   preferredEndLocation: EndLocation;
   respectAbroadStock: boolean;
+  allowPausesForRestock: boolean;
   rehabTrip: boolean;
   returnBefore: Record<ReturnBeforeKey, ReturnBeforeRule>;
   wasteEnergyLimit: number | null;
@@ -299,6 +300,8 @@ export interface PlannedTrip {
   departAt: string;
   landAbroadAt: string | null;
   returnAt: string | null;
+  /** Minutes spent waiting in Torn before departing for a restock (only set when > 0). */
+  waitMinutes?: number;
   oneWayMinutes: number;
   durationMinutes: number;
   bctCost: number;
@@ -312,7 +315,12 @@ export interface PlannedTrip {
   outboundRevenue?: number;
   outboundProfit?: number;
   noOutboundReason?: string | null;
+  inboundCost?: number;
   inboundProfit?: number;
+  /** Cash spent in Torn before departing (outbound buys + BCT; BETA). */
+  buyHereCash?: number;
+  /** Cash to carry on the flight / keep on hand abroad after outbound sale proceeds (can be 0; BETA). */
+  carryFlightCash?: number;
   /** Live sellback valuation of items currently in the player's travel bag for the active trip (BETA). */
   currentCarryItems?: CarriedItemSaleValue[];
   currentCarryRevenue?: number;
@@ -364,6 +372,7 @@ export type TornKeyTier = 'public' | 'minimal' | 'limited' | 'full';
 export interface UserTravelStatus {
   tornId: number;
   name: string;
+  level?: number;
   state: string;
   description: string;
   destination: string | null;

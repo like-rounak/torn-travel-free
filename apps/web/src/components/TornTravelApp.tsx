@@ -3,7 +3,7 @@
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, KeyRound, X } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Info, KeyRound, Plane, X } from 'lucide-react';
 import {
   DEFAULT_PLANNER_SETTINGS,
   generateTravelPlan,
@@ -91,6 +91,7 @@ export function TornTravelApp({
 
   const lastFetchRef = useRef<number>(Date.parse(initialFetchedAtIso));
   const profileAutoAppliedRef = useRef<boolean>(false);
+  const hasSavedSettingsRef = useRef<boolean>(false);
   const prevTravelStatusRef = useRef<UserTravelStatus['currentTravel']['status'] | null>(null);
   const pollBackoffUntilRef = useRef<number>(0);
   const pollPausedRef = useRef<boolean>(false);
@@ -123,6 +124,8 @@ export function TornTravelApp({
     setUser(u);
     if (profileAutoAppliedRef.current) return;
     profileAutoAppliedRef.current = true;
+    // Never overwrite settled users' saved capacity/travel method defaults.
+    if (hasSavedSettingsRef.current) return;
     const detectedCap = u.bagCapacityBase ?? u.capacityHint;
     setSettings((prev) => {
       const patch: Partial<PlannerSettings> = {};
@@ -169,23 +172,35 @@ export function TornTravelApp({
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
       if (raw) {
-        const parsed = JSON.parse(raw) as Partial<PlannerSettings>;
-        setSettings((prev) => ({
-          ...prev,
-          ...parsed,
-          cashOnHand: null,
-          returnBefore: { ...prev.returnBefore, ...(parsed.returnBefore ?? {}) },
-          enabledCategories: { ...prev.enabledCategories, ...(parsed.enabledCategories ?? {}) },
-        }));
+        const parsed: unknown = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          hasSavedSettingsRef.current = true;
+          const saved = parsed as Partial<PlannerSettings>;
+          setSettings((prev) => ({
+            ...prev,
+            ...saved,
+            cashOnHand: null,
+            returnBefore: { ...prev.returnBefore, ...(saved.returnBefore ?? {}) },
+            enabledCategories: { ...prev.enabledCategories, ...(saved.enabledCategories ?? {}) },
+          }));
+        }
       }
+    } catch {
+      // ignore corrupted settings so beta flag and API key still hydrate
+    }
+    try {
       if (localStorage.getItem(BETA_STORAGE_KEY) === '1') setBetaEnabled(true);
+    } catch {
+      // ignore
+    }
+    try {
       const savedKey = localStorage.getItem(TORN_KEY_STORAGE_KEY);
       if (savedKey) {
         setApiKey(savedKey);
         void refreshTornProfile(savedKey);
       }
     } catch {
-      // ignore corrupted storage
+      // ignore
     }
   }, [refreshTornProfile]);
 
@@ -504,7 +519,16 @@ export function TornTravelApp({
               {connected ? (
                 <>
                   <span>{userInitial}</span>
-                  <span className="absolute -right-0.5 -bottom-0.5 h-2.5 w-2.5 rounded-full border-2 border-[#0b0c0e] bg-[#4ade80]" />
+                  {user?.isTraveling ? (
+                    <span
+                      aria-label="In flight"
+                      className="absolute -right-1 -bottom-1 flex h-3.5 w-3.5 items-center justify-center rounded-full border border-[#0b0c0e] bg-[#162032] text-[#93c5fd]"
+                    >
+                      <Plane className="h-2.5 w-2.5" />
+                    </span>
+                  ) : (
+                    <span className="absolute -right-0.5 -bottom-0.5 h-2.5 w-2.5 rounded-full border-2 border-[#0b0c0e] bg-[#4ade80]" />
+                  )}
                 </>
               ) : (
                 <>
@@ -530,6 +554,16 @@ export function TornTravelApp({
             <span>
               {pollPausedMsg ||
                 `Stock feed delayed (${staleAgeMin}m old) — double-check live stock in Torn before flying.`}
+            </span>
+          </div>
+        )}
+
+        {connected && typeof user?.level === 'number' && user.level < 15 && (
+          <div className="flex flex-wrap items-center gap-2 rounded-lg border border-[#3b3355] bg-[#161424] px-4 py-2.5 text-[12px] text-[#c4b5fd]">
+            <Info className="h-4 w-4 shrink-0" />
+            <span>
+              You&apos;re level <strong className="font-mono-num text-[#eceef2]">{user.level}</strong> — traveling unlocks at{' '}
+              <strong className="text-[#eceef2]">Level 15</strong>. You can still explore routes and plan ahead freely.
             </span>
           </div>
         )}
