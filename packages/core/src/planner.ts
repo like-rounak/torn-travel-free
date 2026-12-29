@@ -1,4 +1,15 @@
 import { COUNTRY_MAP, DEFAULT_BCT_PRICE, FLIGHT_TIME_VARIANCE, MAX_CITY_SHOP_BUY_PER_DAY } from './constants.js';
+import {
+  computeHonestStockDot,
+  computeLiquidityTier,
+  computeMugRiskAdvisory,
+  getActiveTornEventNotice,
+  getClampedEwmaRatio,
+  getDowHourMultiplier,
+  resolveWeibullParams,
+  weibullConditionalProb,
+  weibullSurvival,
+} from './prediction-v3.js';
 import { getOneWayFlightMinutes } from './travel.js';
 import { buildOutboundByCountry, solveCountryOutbound, type SolvedOutboundLeg } from './two-way.js';
 import type {
@@ -8,6 +19,7 @@ import type {
   CountryCode,
   CurrentTravelState,
   DeadlineMarker,
+  DemandDowHourProfile,
   DemandHourProfileMap,
   EvaluatedMarketItem,
   ItemCategory,
@@ -173,6 +185,7 @@ function integrateDiurnalDrain(
   cycleStartMs: number | null,
   estPeakQty: number,
   applyDiurnal: boolean,
+  dowProfile?: DemandDowHourProfile | null,
 ): number {
   if (baseDrainPerMin <= 0 || endMs <= startMs) return 0;
   if (!applyDiurnal) return baseDrainPerMin * ((endMs - startMs) / 60_000);
@@ -182,7 +195,10 @@ function integrateDiurnalDrain(
   for (let t = startMs; t < endMs; t += stepMs) {
     const dtMin = (Math.min(endMs, t + stepMs) - t) / 60_000;
     const mid = t + dtMin * 30_000;
-    const hMult = getHourMultiplier(new Date(mid).getUTCHours(), countryCode, profile);
+    const d = new Date(mid);
+    const hMult = dowProfile
+      ? getDowHourMultiplier(d.getUTCDay(), d.getUTCHours(), dowProfile)
+      : getHourMultiplier(d.getUTCHours(), countryCode, profile);
     let rMult = 1;
     if (cycleStartMs !== null && estDurMs > 0 && mid >= cycleStartMs) {
       const frac = Math.min(0.999, Math.max(0, (mid - cycleStartMs) / estDurMs));
@@ -231,23 +247,36 @@ function getSawtoothParams(item: TravelMarketItem, nowMs: number) {
     item.avg_stock_duration_min && item.avg_stock_duration_min > 0 && peakQty > 0
       ? peakQty / item.avg_stock_duration_min
       : 0;
-  const drainPerMin = rawDrain > 0 ? rawDrain : durDrain;
+  const baseDrainPerMin = rawDrain > 0 ? rawDrain : durDrain;
+  const drainPerMin = baseDrainPerMin * getClampedEwmaRatio(item);
 
-  // Semi-Markov v2: OOS cooldown quantiles anchored to sellout (zero quarter-hour rounding!).
+  // V3 Semi-Markov + Empirical-Bayes Weibull hazard & split-conformal bands.
+  const wb = resolveWeibullParams(item);
   const hasOosModel = typeof item.oos_cooldown_p50_min === 'number' && item.oos_cooldown_p50_min >= 7;
   const oosP50 = hasOosModel ? item.oos_cooldown_p50_min! : CATEGORY_OOS_PRIOR_MIN[item.category];
   const oosSpread =
     typeof item.oos_cooldown_mad_min === 'number' && item.oos_cooldown_mad_min > 0
       ? item.oos_cooldown_mad_min * 1.4826
       : Math.max(2, oosP50 * 0.18);
-  const oosP20 =
+  const baseP20 =
     typeof item.oos_cooldown_p20_min === 'number' && item.oos_cooldown_p20_min >= 5
       ? item.oos_cooldown_p20_min
       : Math.max(5, oosP50 - oosSpread);
-  const oosP80 =
+  const baseP80 =
     typeof item.oos_cooldown_p80_min === 'number' && item.oos_cooldown_p80_min >= oosP50
       ? item.oos_cooldown_p80_min
       : oosP50 + oosSpread;
+
+  const hasConformal =
+    (item.oos_samples ?? 0) >= 3 &&
+    typeof item.conformal_q_low_min === 'number' &&
+    Number.isFinite(item.conformal_q_low_min) &&
+    typeof item.conformal_q_high_min === 'number' &&
+    Number.isFinite(item.conformal_q_high_min);
+  const conformalLowMin = hasConformal ? Math.max(5, Math.round(oosP50 + item.conformal_q_low_min!)) : null;
+  const conformalHighMin = hasConformal ? Math.max(Math.round(oosP50), Math.round(oosP50 + item.conformal_q_high_min!)) : null;
+  const oosP20 = conformalLowMin !== null ? Math.min(baseP20, conformalLowMin) : baseP20;
+  const oosP80 = conformalHighMin !== null ? Math.max(baseP80, conformalHighMin) : baseP80;
 
   const lastSelloutMs = item.last_sellout_at ? Date.parse(item.last_sellout_at) : NaN;
   const prombotIso = item.next_restock_at;
@@ -258,13 +287,29 @@ function getSawtoothParams(item: TravelMarketItem, nowMs: number) {
 
   let nextRestockMs = NaN;
   let predictionModel: NonNullable<PlannedTrip['predictionModel']> = 'legacy_interval';
+  let hazardProb: number | null = null;
 
-  if (item.stock <= 0 && hasOosModel && Number.isFinite(lastSelloutMs) && lastSelloutMs > 0) {
-    nextRestockMs = lastSelloutMs + oosP50 * 60_000;
-    predictionModel = 'semi_markov_oos';
-    if (blendW > 0 && Number.isFinite(prombotMs) && prombotMs > nowMs) {
-      nextRestockMs = nextRestockMs * (1 - blendW) + prombotMs * blendW;
-      predictionModel = 'ensemble_prombot';
+  if (item.stock <= 0 && Number.isFinite(lastSelloutMs) && lastSelloutMs > 0) {
+    const elapsedOosMin = Math.max(0, (nowMs - lastSelloutMs) / 60_000);
+    hazardProb = Math.round(weibullConditionalProb(elapsedOosMin, 15, wb.k, wb.lam) * 100) / 100;
+    if (hasOosModel) {
+      if (elapsedOosMin > oosP50) {
+        // Conditional Weibull remaining median so overdue OOS items climb smoothly instead of jumping a full cycle
+        const sNow = weibullSurvival(elapsedOosMin, wb.k, wb.lam);
+        const remMedian =
+          sNow > 1e-4
+            ? Math.max(1, wb.lam * Math.pow(-Math.log(sNow * 0.5), 1 / wb.k) - elapsedOosMin)
+            : 2;
+        const cappedRem = Math.min(remMedian, Math.max(2, oosP50 * 0.5));
+        nextRestockMs = nowMs + cappedRem * 60_000;
+      } else {
+        nextRestockMs = lastSelloutMs + oosP50 * 60_000;
+      }
+      predictionModel = 'semi_markov_oos';
+      if (blendW > 0 && Number.isFinite(prombotMs) && prombotMs > nowMs) {
+        nextRestockMs = nextRestockMs * (1 - blendW) + prombotMs * blendW;
+        predictionModel = 'ensemble_prombot';
+      }
     }
   } else if (Number.isFinite(explicitPredMs) && explicitPredMs > nowMs) {
     nextRestockMs = explicitPredMs;
@@ -311,6 +356,9 @@ function getSawtoothParams(item: TravelMarketItem, nowMs: number) {
     oosP20,
     oosP50,
     oosP80,
+    conformalLowMin,
+    conformalHighMin,
+    hazardProb,
     lastSelloutMs,
     lastRestockMs,
     predictionModel,
@@ -327,6 +375,9 @@ export interface StockDistributionResult {
   oosP20Min: number | null;
   oosP50Min: number | null;
   oosP80Min: number | null;
+  conformalLowMin: number | null;
+  conformalHighMin: number | null;
+  hazardProb: number | null;
   peakQty: number;
   nextRestockMs: number;
 }
@@ -350,10 +401,11 @@ export function predictStockDistributionAtTime(
   nowMs: number,
   neededQty: number = 1,
   demandProfile?: DemandHourProfileMap | null,
+  demandDowHourProfile?: DemandDowHourProfile | null,
 ): StockDistributionResult {
   const p = getSawtoothParams(item, nowMs);
   const estPeak = p.peakQty > 0 ? p.peakQty : Math.max(10, Math.round(item.stock || 150));
-  const useDiurnal = Boolean(demandProfile);
+  const useDiurnal = Boolean(demandDowHourProfile || demandProfile);
   const maxFlightShiftMs = Math.ceil(Math.max(1, oneWayMinutes) * FLIGHT_TIME_VARIANCE) * 60_000;
   const oosReady = p.hasOosModel;
 
@@ -372,6 +424,7 @@ export function predictStockDistributionAtTime(
         Number.isFinite(p.lastRestockMs) ? p.lastRestockMs : null,
         estPeak,
         useDiurnal,
+        demandDowHourProfile,
       );
       return Math.max(0, Math.floor(item.stock - drained));
     }
@@ -390,6 +443,7 @@ export function predictStockDistributionAtTime(
       cycleStartMs,
       estPeak,
       useDiurnal,
+      demandDowHourProfile,
     );
     return Math.max(0, Math.floor(estPeak - drained));
   };
@@ -443,6 +497,9 @@ export function predictStockDistributionAtTime(
     oosP20Min: oosReady ? p.oosP20 : null,
     oosP50Min: oosReady ? p.oosP50 : null,
     oosP80Min: oosReady ? p.oosP80 : null,
+    conformalLowMin: p.conformalLowMin,
+    conformalHighMin: p.conformalHighMin,
+    hazardProb: p.hazardProb,
     peakQty: estPeak,
     nextRestockMs: p.nextRestockMs,
   };
@@ -1090,6 +1147,7 @@ function makeBagCandidates(
   demandProfile?: DemandHourProfileMap | null,
   minStockOnLanding: number = 0,
   distCache?: Map<string, ReturnType<typeof predictStockDistributionAtTime>>,
+  demandDowHourProfile?: DemandDowHourProfile | null,
 ): CountryItemCandidate[] {
   return group.map((e) => {
     if (!respectStock) {
@@ -1126,6 +1184,7 @@ function makeBagCandidates(
         nowMs,
         targetQty,
         demandProfile,
+        demandDowHourProfile,
       );
       if (distCache) distCache.set(cacheKey, dist);
     }
@@ -1318,9 +1377,10 @@ export function generateTravelPlan(
     : minNullable(settings.maxCashPerTrip, flyCashCap);
   const currentTripCashLimit = minNullable(settings.cashOnHand ?? settings.maxCashPerTrip, flyCashCap);
   const minStockOnLanding = Math.max(0, Math.floor(settings.minStockOnLanding ?? 0));
-  // Always use conservative >=75% availability confidence (risk toggle removed for simplicity).
+  // Always use conservative >=75% availability confidence (V3 keeps Conservative strictly — no Max EV preset).
   const minProb = 0.75;
   const demandProfile = options.demandHourProfile ?? null;
+  const demandDowProfile = options.demandDowHourProfile ?? null;
   // Memoize expensive quadrature stock distributions across repeated beam/gap evaluations.
   const distCache = new Map<string, ReturnType<typeof predictStockDistributionAtTime>>();
 
@@ -1441,6 +1501,7 @@ export function generateTravelPlan(
         demandProfile,
         minStockOnLanding,
         distCache,
+        demandDowProfile,
       );
       const bag = solveCountryBag(cands, settings, activeCashBudget);
 
@@ -1528,6 +1589,7 @@ export function generateTravelPlan(
           demandProfile,
           minStockOnLanding,
           distCache,
+          demandDowProfile,
         ),
         futureBagSettings,
         cashAfterOutbound(rehabCash, bctPrice, rehabOutbound),
@@ -1771,7 +1833,7 @@ export function generateTravelPlan(
               const departMs = currentMs + waitMin * 60_000;
               const landMs = departMs + oneWay * 60_000;
               const bag = solveCountryBag(
-                makeBagCandidates(group, true, landMs, nowMs, node.consumed, false, minProb, demandProfile, minStockOnLanding, distCache),
+                makeBagCandidates(group, true, landMs, nowMs, node.consumed, false, minProb, demandProfile, minStockOnLanding, distCache, demandDowProfile),
                 futureBagSettings,
                 bagCash,
               );
@@ -1865,7 +1927,8 @@ export function generateTravelPlan(
           if (!expanded) completed.push(node);
         }
 
-        // Rank by realized profit + optimistic time-left potential
+        // Rank by realized profit + optimistic time-left potential with Time-Bucketed Pareto diversity
+        // so short filler routes in earlier 30m buckets survive alongside longer high-profit flights.
         const bestRate =
           nextBeam.length > 0
             ? Math.max(
@@ -1873,14 +1936,42 @@ export function generateTravelPlan(
                 ...nextBeam.map((n) => (n.offset > startOffset ? n.totalProfit / (n.offset - startOffset) : 0)),
               )
             : 0;
+        const scoreNode = (n: BeamNode) => n.totalProfit + (totalMinutes - n.offset) * bestRate * 0.55;
         nextBeam.sort((a, b) => {
-          const sa = a.totalProfit + (totalMinutes - a.offset) * bestRate * 0.55;
-          const sb = b.totalProfit + (totalMinutes - b.offset) * bestRate * 0.55;
+          const sa = scoreNode(a);
+          const sb = scoreNode(b);
           if (sb !== sa) return sb - sa;
           if (a.totalWaitMin !== b.totalWaitMin) return a.totalWaitMin - b.totalWaitMin;
           return b.totalProfit - a.totalProfit;
         });
-        beam = nextBeam.slice(0, beamWidth);
+        const kept: BeamNode[] = [];
+        const keptSet = new Set<BeamNode>();
+        const bucketBest = new Map<number, BeamNode>();
+        for (const n of nextBeam) {
+          const bucket = Math.floor(n.offset / 30);
+          if (!bucketBest.has(bucket)) bucketBest.set(bucket, n);
+        }
+        const eliteLimit = Math.max(4, beamWidth - Math.min(6, bucketBest.size));
+        for (const n of nextBeam) {
+          if (kept.length >= eliteLimit) break;
+          kept.push(n);
+          keptSet.add(n);
+        }
+        for (const n of bucketBest.values()) {
+          if (kept.length >= beamWidth) break;
+          if (!keptSet.has(n)) {
+            kept.push(n);
+            keptSet.add(n);
+          }
+        }
+        for (const n of nextBeam) {
+          if (kept.length >= beamWidth) break;
+          if (!keptSet.has(n)) {
+            kept.push(n);
+            keptSet.add(n);
+          }
+        }
+        beam = kept;
       }
 
       for (const node of beam) completed.push(node);
@@ -1956,6 +2047,7 @@ export function generateTravelPlan(
                   nowMs,
                   targetQty,
                   demandProfile,
+                  demandDowProfile,
                 );
                 distCache.set(cacheKey, dist);
               }
@@ -2040,6 +2132,7 @@ export function generateTravelPlan(
                     demandProfile,
                     minStockOnLanding,
                     distCache,
+                    demandDowProfile,
                   ),
                   futureBagSettings,
                   bagCash,
@@ -2214,6 +2307,9 @@ export function generateTravelPlan(
     let oosCooldownP20Min: number | null = null;
     let oosCooldownP50Min: number | null = null;
     let oosCooldownP80Min: number | null = null;
+    let conformalLowMin: number | null = null;
+    let conformalHighMin: number | null = null;
+    let hazardProb: number | null = null;
     let peakP90Qty: number | null = null;
     const isLiveSnapshot =
       trip.isCurrentTrip &&
@@ -2248,6 +2344,7 @@ export function generateTravelPlan(
           nowMs,
           Math.max(1, primaryBag?.qty ?? 1),
           options.demandHourProfile ?? null,
+          options.demandDowHourProfile ?? null,
         );
         predictedStockOnLanding = dist.stock;
         worstCaseStockOnLanding = dist.worstCaseStock;
@@ -2257,6 +2354,9 @@ export function generateTravelPlan(
         oosCooldownP20Min = dist.oosP20Min;
         oosCooldownP50Min = dist.oosP50Min;
         oosCooldownP80Min = dist.oosP80Min;
+        conformalLowMin = dist.conformalLowMin;
+        conformalHighMin = dist.conformalHighMin;
+        hazardProb = dist.hazardProb;
         peakP90Qty = dist.peakQty;
         predictedStockStatus = dist.worstCaseStock <= 0 ? 'out_of_stock' : dist.status;
       }
@@ -2295,7 +2395,15 @@ export function generateTravelPlan(
               probability: e.item.stock > 0 ? 1 : 0,
               status: (e.item.stock <= 0 ? 'out_of_stock' : e.item.stock <= 50 ? 'low_stock' : 'in_stock') as EvaluatedMarketItem['stockStatus'],
             }
-          : predictStockDistributionAtTime(e.item, landMs, e.oneWayMinutes, nowMs, cap, options.demandHourProfile ?? null);
+          : predictStockDistributionAtTime(
+              e.item,
+              landMs,
+              e.oneWayMinutes,
+              nowMs,
+              cap,
+              options.demandHourProfile ?? null,
+              options.demandDowHourProfile ?? null,
+            );
         const meetsMinStock =
           !settings.respectAbroadStock ||
           isLiveSnapshot ||
@@ -2329,6 +2437,16 @@ export function generateTravelPlan(
       };
     }
 
+    const stockDotColor = computeHonestStockDot(
+      stockProbability,
+      worstCaseStockOnLanding,
+      predictedStockOnLanding,
+      isLiveSnapshot,
+    );
+    const primaryLiquidity = primaryEval ? computeLiquidityTier(primaryEval.item) : undefined;
+    const carryCashForMug = trip.carryFlightCash ?? trip.totalCashNeeded;
+    const mug = computeMugRiskAdvisory(carryCashForMug, trip.countryCode);
+
     return {
       ...trip,
       primaryItemId: primaryBag?.itemId ?? null,
@@ -2340,6 +2458,9 @@ export function generateTravelPlan(
       oosCooldownP20Min,
       oosCooldownP50Min,
       oosCooldownP80Min,
+      conformalLowMin,
+      conformalHighMin,
+      hazardProb,
       peakP90Qty,
       isLiveSnapshot,
       predictedStockStatus,
@@ -2350,6 +2471,10 @@ export function generateTravelPlan(
       dataAgeMinutes,
       forecastSeries,
       alternativeItem,
+      stockDotColor,
+      primaryLiquidity,
+      mugRiskLevel: mug.level,
+      mugRiskNote: mug.note,
     };
   });
 
@@ -2361,6 +2486,7 @@ export function generateTravelPlan(
     maxRoundTripMinutes,
     deadlines,
     indicators,
+    eventNotice: getActiveTornEventNotice(nowMs),
     bctPrice,
     trips: enrichedTrips,
     summary: {

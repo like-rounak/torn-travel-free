@@ -655,7 +655,7 @@ async function handleAdminSummary(request: Request, env: Env): Promise<Response>
     }
 
     const sinceDay = new Date(Date.now() - 30 * 86_400_000).toISOString().slice(0, 10);
-    const [dbHealth, analytics, accuracy, restockStats, itemsList, shadowScores] = await Promise.all([
+    const [dbHealth, analytics, accuracy, restockStats, itemsList, shadowScores, stockCyclesRows] = await Promise.all([
       callSupabaseRpc<Record<string, unknown>>(env, 'get_db_health', {}),
       callSupabaseGet<Array<{ day: string; event_name: string; variant: string; hit_count: number }>>(
         env,
@@ -685,6 +685,12 @@ async function handleAdminSummary(request: Request, env: Env): Promise<Response>
         interval_mae_min?: number | null;
         prombot_mae_min?: number | null;
         prombot_blend_weight?: number;
+        weibull_shape_k?: number | null;
+        weibull_scale_lam?: number | null;
+        conformal_q_low_min?: number | null;
+        conformal_q_high_min?: number | null;
+        conformal_coverage_pct?: number | null;
+        ewma_drain_ratio?: number | null;
       }>>(
         env,
         'stock_restock_stats?order=oos_samples.desc,cycle_samples.desc&limit=500',
@@ -698,6 +704,7 @@ async function handleAdminSummary(request: Request, env: Env): Promise<Response>
         env,
         `prediction_shadow_scores?select=v2_err_min,v1_err_min,prombot_err_min&recorded_at=gte.${new Date(Date.now() - 14 * 86_400_000).toISOString()}&limit=2000`,
       ).catch(() => []),
+      callSupabaseGet<Array<{ restock_at: string }>>(env, 'stock_cycles?select=restock_at&limit=5000').catch(() => []),
     ]);
 
     const aggErr = (vals: Array<number | null>) => {
@@ -716,6 +723,18 @@ async function handleAdminSummary(request: Request, env: Env): Promise<Response>
     };
 
     const nameMap = new Map(itemsList.map((i) => [i.id, i.name]));
+    const conformalSamples = restockStats
+      .map((rs) => rs.conformal_coverage_pct)
+      .filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+    const v3Models = {
+      stockCyclesCount: Array.isArray(stockCyclesRows) ? stockCyclesRows.length : 0,
+      weibullCalibratedItems: restockStats.filter((rs) => rs.weibull_shape_k !== null && rs.weibull_shape_k !== undefined).length,
+      conformalCalibratedItems: conformalSamples.length,
+      avgConformalCoveragePct:
+        conformalSamples.length > 0
+          ? Math.round((conformalSamples.reduce((a, b) => a + b, 0) / conformalSamples.length) * 10) / 10
+          : null,
+    };
     const velocity = restockStats.map((rs) => {
       const avgInt = rs.avg_restock_interval_min;
       const std = rs.restock_interval_stddev_min;
@@ -739,6 +758,7 @@ async function handleAdminSummary(request: Request, env: Env): Promise<Response>
         analytics,
         accuracy,
         shadowLeaderboard,
+        v3Models,
         velocity,
       },
       { headers: { ...adminCorsHeaders(origin), 'Cache-Control': 'no-store' } },

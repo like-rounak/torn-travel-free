@@ -3,6 +3,8 @@ export * from './constants.js';
 export * from './normalizer.js';
 export * from './travel.js';
 export * from './planner.js';
+export * from './prediction-v3.js';
+export * from './settings-codec.js';
 export * from './two-way.js';
 export * from './telemetry.js';
 export * from './crypto.js';
