@@ -117,6 +117,22 @@ export function mergeStockSources(
     const existingTs = existing.source_updated_at ? Date.parse(existing.source_updated_at) : 0;
     const candidateTs = row.source_updated_at ? Date.parse(row.source_updated_at) : 0;
     const nextRestock = row.next_restock_at ?? existing.next_restock_at;
+    const tsGapMs = Math.abs(candidateTs - existingTs);
+
+    // Anti-flicker consensus: when Prombot and YATA report within 15s and disagree on 0 vs >0,
+    // prefer the positive stock reading to suppress stale-zero phantom restock bounces.
+    if (tsGapMs <= 15_000 && ((existing.stock === 0 && row.stock > 0) || (row.stock === 0 && existing.stock > 0))) {
+      const pick = row.stock > 0 ? row : existing;
+      const other = row.stock > 0 ? existing : row;
+      merged.set(key, {
+        ...pick,
+        item_name: pick.item_name.startsWith('Item #') ? other.item_name : pick.item_name,
+        cost: pick.cost > 0 ? pick.cost : other.cost,
+        next_restock_at: nextRestock,
+        source: 'merged',
+      });
+      continue;
+    }
 
     if (candidateTs > existingTs) {
       merged.set(key, {
@@ -142,6 +158,31 @@ export function mergeStockSources(
       ? a.item_id - b.item_id
       : a.country_code.localeCompare(b.country_code),
   );
+}
+
+/** Stable 32-bit FNV-1a hex fingerprint for skipping redundant Supabase RPC writes. */
+function fnv1aHex(input: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+export function computeStockFingerprint(rows: NormalizedStockRow[]): string {
+  const parts = rows.map(
+    (r) => `${r.country_code}:${r.item_id}:${r.stock}:${r.cost}:${r.next_restock_at ?? ''}`,
+  );
+  return fnv1aHex(parts.join('|'));
+}
+
+export function computeMarketFingerprint(rows: NormalizedMarketPriceRow[]): string {
+  const sorted = [...rows].sort((a, b) => a.item_id - b.item_id);
+  const parts = sorted.map(
+    (r) => `${r.item_id}:${r.market_price ?? ''}:${r.bazaar_average ?? ''}:${r.lowest_price ?? ''}:${r.total_bazaars}`,
+  );
+  return fnv1aHex(parts.join('|'));
 }
 
 export function normalizeWeav3rPrices(

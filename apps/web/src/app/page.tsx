@@ -9,6 +9,7 @@ export default async function HomePage() {
     <TornTravelApp
       initialItems={feed.items}
       initialForeignCatalog={feed.foreignCatalog}
+      initialDemandProfile={feed.demandHourProfile ?? null}
       initialBctPrice={feed.bctPrice}
       initialSource={feed.source}
       initialFetchedAtIso={feed.fetchedAtIso}

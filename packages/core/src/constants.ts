@@ -187,6 +187,7 @@ export const DEFAULT_PLANNER_SETTINGS: PlannerSettings = {
   autoShiftHours: 12,
   preferredEndLocation: 'abroad',
   respectAbroadStock: true,
+  minStockProbability: 0.75,
   allowPausesForRestock: false,
   rehabTrip: false,
   returnBefore: {

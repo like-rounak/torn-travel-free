@@ -5,7 +5,9 @@ import {
   classifyItemCategory,
   computeAdjustedConfidence,
   computeDeadlines,
+  computeMarketFingerprint,
   computeMaxRoundTripMinutes,
+  computeStockFingerprint,
   computeTimelineIndicators,
   decryptApiKey,
   encryptApiKey,
@@ -19,6 +21,8 @@ import {
   normalizeWeav3rPrices,
   parseTornProfileStatus,
   predictStockAtTime,
+  predictStockDistributionAtTime,
+  DEFAULT_GLOBAL_HOUR_PROFILE,
   resolveCountryCode,
   resolveEffectiveSellPrice,
   snapToQuarterHourUtc,
@@ -533,5 +537,82 @@ describe('planner algorithms & forecasting', () => {
     expect(twoWayPlan.options.length).toBe(1);
     expect(twoWayPlan.options[0].outboundProfit).toBeGreaterThan(0);
     expect(twoWayPlan.options[0].totalProfit).toBeGreaterThan(twoWayPlan.options[0].inboundProfit);
+  });
+});
+
+describe('Prediction Engine v2 (Semi-Markov OOS, diurnal curve, quadrature EV & anti-flicker)', () => {
+  it('prefers positive stock on near-simultaneous 0 vs >0 source flicker and computes deterministic fingerprints', () => {
+    const merged = mergeStockSources(
+      { timestamp: 1000, stocks: { sou: { update: 1000, stocks: [{ id: 281, name: 'Lion Plushie', quantity: 0, cost: 400 }] } } },
+      { timestamp: 1010, stocks: { sou: { update: 1010, stocks: [{ id: 281, name: 'Lion Plushie', quantity: 1800, cost: 400 }] } } },
+    );
+    expect(merged[0].stock).toBe(1800);
+    const mergedRev = mergeStockSources(
+      { timestamp: 1010, stocks: { sou: { update: 1010, stocks: [{ id: 281, name: 'Lion Plushie', quantity: 0, cost: 400 }] } } },
+      { timestamp: 1000, stocks: { sou: { update: 1000, stocks: [{ id: 281, name: 'Lion Plushie', quantity: 1800, cost: 400 }] } } },
+    );
+    expect(mergedRev[0].stock).toBe(1800);
+
+    const fp1 = computeStockFingerprint(merged);
+    const fp2 = computeStockFingerprint(mergedRev);
+    expect(fp1).toBe(fp2);
+    expect(fp1).toMatch(/^[0-9a-f]{8}$/);
+    const mfp = computeMarketFingerprint([
+      { item_id: 281, item_name: 'Lion', market_price: 59000, bazaar_average: 58000, lowest_price: 57500, total_bazaars: 5 },
+    ]);
+    expect(mfp).toMatch(/^[0-9a-f]{8}$/);
+  });
+
+  it('uses sellout + OOS cooldown quantiles without quarter-hour rounding and applies diurnal multipliers', () => {
+    expect(DEFAULT_PLANNER_SETTINGS.minStockProbability).toBe(0.75);
+    expect(DEFAULT_GLOBAL_HOUR_PROFILE).toHaveLength(24);
+    expect(DEFAULT_GLOBAL_HOUR_PROFILE[0]).toBeGreaterThan(DEFAULT_GLOBAL_HOUR_PROFILE[5]);
+
+    const selloutAt = Date.parse('2026-12-29T10:02:00.000Z');
+    const nowV2 = Date.parse('2026-12-29T10:10:00.000Z');
+    const lion = makeItem({
+      country_code: 'sou',
+      item_id: 281,
+      item_name: 'Lion Plushie',
+      stock: 0,
+      last_sellout_at: new Date(selloutAt).toISOString(),
+      oos_cooldown_p20_min: 14,
+      oos_cooldown_p50_min: 15,
+      oos_cooldown_p80_min: 17,
+      oos_cooldown_mad_min: 1.2,
+      peak_p90_qty: 2450,
+      avg_drain_per_min: 50,
+      predicted_next_restock_at: null,
+    });
+
+    // Restock p50 should be EXACTLY 10:17 (10:02 + 15m), NOT snapped to 10:15!
+    const earlyDist = predictStockDistributionAtTime(lion, selloutAt + 14 * 60_000, 10, nowV2, 10);
+    const safeDist = predictStockDistributionAtTime(lion, selloutAt + 20 * 60_000, 10, nowV2, 10);
+    expect(earlyDist.nextRestockMs).toBe(selloutAt + 15 * 60_000);
+    expect(earlyDist.predictionModel).toBe('semi_markov_oos');
+    expect(safeDist.probability).toBeGreaterThanOrEqual(0.75);
+    expect(safeDist.probability).toBeGreaterThan(earlyDist.probability);
+    expect(safeDist.stock).toBeGreaterThan(2000);
+
+    // Diurnal drain difference: 00:00 UTC drains faster than 05:00 UTC
+    const peakStart = Date.parse('2026-12-29T00:00:00.000Z');
+    const quietStart = Date.parse('2026-12-29T05:00:00.000Z');
+    const active = makeItem({ stock: 2000, avg_drain_per_min: 20, predicted_next_restock_at: null });
+    const afterPeak = predictStockDistributionAtTime(active, peakStart + 30 * 60_000, 10, peakStart, 10, { global: DEFAULT_GLOBAL_HOUR_PROFILE });
+    const afterQuiet = predictStockDistributionAtTime(active, quietStart + 30 * 60_000, 10, quietStart, 10, { global: DEFAULT_GLOBAL_HOUR_PROFILE });
+    expect(afterPeak.stock).toBeLessThan(afterQuiet.stock);
+  });
+
+  it('includes shadow MAE penalty in computeAdjustedConfidence and populates stockProbability on trips', () => {
+    expect(computeAdjustedConfidence(10, 60, 0, 2)).toBeGreaterThan(computeAdjustedConfidence(10, 60, 0, 25));
+    const plan = generateTravelPlan(
+      [makeItem({ stock: 2000, avg_drain_per_min: 1, oos_cooldown_p20_min: 14, oos_cooldown_p50_min: 15, oos_cooldown_p80_min: 17, peak_p90_qty: 2450 })],
+      { ...DEFAULT_PLANNER_SETTINGS, travelMethod: 'business', autoShiftHours: 4, enabledCountries: ['swi'], capacity: 10 },
+      NOW,
+      { demandHourProfile: { global: DEFAULT_GLOBAL_HOUR_PROFILE } },
+    );
+    expect(plan.trips[0]?.stockProbability).toBeGreaterThanOrEqual(0.75);
+    expect(plan.trips[0]?.expectedProfit).toBeGreaterThan(0);
+    expect(plan.trips[0]?.peakP90Qty).toBe(2450);
   });
 });

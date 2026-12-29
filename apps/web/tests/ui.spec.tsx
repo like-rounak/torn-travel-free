@@ -166,6 +166,13 @@ describe('SettingsPanel UX', () => {
     expect(enabledCb).toBeEnabled();
     await userEvent.click(enabledCb);
     expect(onChange).toHaveBeenCalledWith({ allowPausesForRestock: true });
+
+    // Stock risk toggle (Safe ≥75% / Bal ≥50%) is shown under Respect abroad stock
+    expect(screen.getByText('Stock risk')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Bal ≥50%' }));
+    expect(onChange).toHaveBeenCalledWith({ minStockProbability: 0.5 });
+    await userEvent.click(screen.getByRole('button', { name: 'Safe ≥75%' }));
+    expect(onChange).toHaveBeenCalledWith({ minStockProbability: 0.75 });
   });
 
   it('expands return-before rules, energy/nerve waste sliders, manual travel, clock toggles, and settings import/export', async () => {
@@ -279,6 +286,7 @@ describe('TravelPlanView UX', () => {
     );
 
     expect(screen.getAllByText('Wait 17m').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText(/\d+%/).length).toBeGreaterThanOrEqual(1);
     const copyBtn = screen.getByRole('button', { name: /Copy/i });
     await userEvent.click(copyBtn);
     await waitFor(() => expect(screen.getByRole('button', { name: /Copied/i })).toBeInTheDocument());
