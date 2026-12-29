@@ -6,5 +6,5 @@
     "declaration": false,
     "declarationMap": false
   },
-  "include": ["tests/**/*.ts"]
+  "include": ["tests/**/*.test.ts"]
 }

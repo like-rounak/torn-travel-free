@@ -19,7 +19,7 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter @torn-travel/core test
+      - run: pnpm test:coverage
       - run: pnpm --filter @torn-travel/worker typecheck
       - run: pnpm --filter @torn-travel/worker exec wrangler deploy --dry-run --outdir dist
       - run: pnpm --filter @torn-travel/web typecheck

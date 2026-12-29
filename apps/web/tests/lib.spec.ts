@@ -1,0 +1,234 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_PLANNER_SETTINGS } from '@torn-travel/core';
+import {
+  formatClock,
+  formatCountdown,
+  formatDurationShort,
+  formatFlightHHMM,
+  formatMoney,
+  toLocalDateTimeInput,
+} from '@/lib/format';
+import { decodeSettingsCode, encodeSettingsCode } from '@/lib/settings-codec';
+import { TornApiError, fetchTornUserSnapshotClient, maskApiKey } from '@/lib/torn-client';
+import { GET as getMarketRoute } from '@/app/api/market/route';
+import { loadMarketFeed } from '@/lib/market-feed';
+
+function jsonRes(body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+}
+
+describe('web lib format helpers', () => {
+  it('formats money, durations, countdowns, clocks, and datetime inputs', () => {
+    expect(formatMoney(null)).toBe('—');
+    expect(formatMoney(1_500_000_000)).toBe('$1.50B');
+    expect(formatMoney(150_000_000)).toBe('$150.0M');
+    expect(formatMoney(2_500_000)).toBe('$2.50M');
+    expect(formatMoney(150_000)).toBe('$150K');
+    expect(formatMoney(12_500)).toBe('$12.5K');
+    expect(formatMoney(-400)).toBe('-$400');
+    expect(formatMoney(1234, false)).toBe('$1,234');
+    expect(formatFlightHHMM(125)).toBe('02:05');
+    expect(formatDurationShort(45)).toBe('45m');
+    expect(formatDurationShort(120)).toBe('2h');
+    expect(formatDurationShort(125)).toBe('2h 5m');
+    const now = Date.parse('2026-12-29T10:00:00Z');
+    expect(formatCountdown(null, now)).toBe('—');
+    expect(formatCountdown(new Date(now - 5000).toISOString(), now)).toBe('Now');
+    expect(formatCountdown(new Date(now + 90_000).toISOString(), now)).toBe('1m 30s');
+    expect(formatCountdown(new Date(now + 3700_000).toISOString(), now)).toBe('1h 01m');
+    expect(formatClock('2026-12-29T14:30:00Z', 'tct', '24h')).toContain('14:30');
+    expect(formatClock('invalid', 'tct', '24h')).toBe('—');
+    expect(toLocalDateTimeInput('2026-12-29T10:00:00Z', now)).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/);
+    expect(toLocalDateTimeInput('invalid', now)).toBe('');
+  });
+});
+
+describe('settings codec', () => {
+  it('encodes only diffs, strips cashOnHand & unknown keys, and rejects invalid codes', () => {
+    const code = encodeSettingsCode({
+      ...DEFAULT_PLANNER_SETTINGS,
+      capacity: 29,
+      cashOnHand: 999_999,
+      allowPausesForRestock: true,
+    });
+    expect(code.startsWith('tt2:')).toBe(true);
+    const decoded = decodeSettingsCode(code);
+    expect(decoded.capacity).toBe(29);
+    expect(decoded.allowPausesForRestock).toBe(true);
+    expect('cashOnHand' in decoded).toBe(false);
+    expect('travelMethod' in decoded).toBe(false);
+
+    const stripped = decodeSettingsCode(JSON.stringify({ capacity: 18, cashOnHand: 123, evil: 'x' }));
+    expect(stripped).toEqual({ capacity: 18 });
+    expect(() => decodeSettingsCode('   ')).toThrow();
+    expect(() => decodeSettingsCode('[]')).toThrow();
+  });
+});
+
+describe('torn-client', () => {
+  beforeEach(() => vi.restoreAllMocks());
+
+  it('classifies fatal vs rate-limited TornApiError codes and masks keys', () => {
+    for (const c of [1, 2, 10, 13, 18]) {
+      expect(new TornApiError('fatal', c).fatalKey).toBe(true);
+    }
+    for (const c of [5, 8, 9, 14]) {
+      expect(new TornApiError('rl', c).rateLimited).toBe(true);
+    }
+    expect(maskApiKey('123456')).toBe('••••');
+    expect(maskApiKey('abcdefghijklmnop')).toBe('••••mnop');
+  });
+
+  it('fetches limited user snapshot with v2 travelinventory, OC, and ranked wars', async () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('selections=info')) return jsonRes({ access_level: 3, access_type: 'Limited Access' });
+      if (url.includes('/user/?selections=')) {
+        return jsonRes({
+          player_id: 3815420,
+          name: 'Lithium69',
+          level: 45,
+          money_onhand: 2_000_000,
+          status: { state: 'Abroad', description: 'In Switzerland' },
+        });
+      }
+      if (url.includes('travelinventory')) {
+        return jsonRes({
+          travelinventory: {
+            capacity: { base: 29, special: 5 },
+            inventory: [
+              { id: 273, item: { id: 273, name: 'Chamois Plushie' } },
+              { id: 273, item: { id: 273, name: 'Chamois Plushie' } },
+              { item: null },
+            ],
+          },
+        });
+      }
+      if (url.includes('organizedcrime')) return jsonRes({ organizedCrime: { ready_at: nowSec + 3600 } });
+      if (url.includes('rankedwars')) return jsonRes({ rankedwars: [{ start: nowSec + 7200 }] });
+      return jsonRes({});
+    });
+
+    const snap = await fetchTornUserSnapshotClient('validkey123456');
+    expect(snap.accessLevel).toBe('limited');
+    expect(snap.status.bagCapacityBase).toBe(29);
+    expect(snap.status.bagUsedSlots).toBe(2);
+    expect(snap.status.bagFreeSlots).toBe(1);
+    expect(snap.status.bagItems).toEqual([{ itemId: 273, itemName: 'Chamois Plushie', qty: 2 }]);
+    expect(snap.status.timing?.ocReadyAtIso).toBeTruthy();
+    expect(snap.status.timing?.rankedWarStartAtIso).toBeTruthy();
+  });
+
+  it('rejects short keys and throws TornApiError on fatal key errors', async () => {
+    await expect(fetchTornUserSnapshotClient('abc')).rejects.toThrow(/valid Torn API key/);
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(jsonRes({ error: { code: 2, error: 'Incorrect key' } }));
+    await expect(fetchTornUserSnapshotClient('badkey12345')).rejects.toMatchObject({ fatalKey: true, code: 2 });
+  });
+});
+
+describe('market-feed & /api/market route', () => {
+  beforeEach(() => vi.restoreAllMocks());
+
+  it('falls back to live Prombot/YATA/Weav3r when Supabase env is absent and dedupes concurrent calls', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('prombot')) {
+        return jsonRes({ stocks: { swi: { update: 1700000000, stocks: [{ id: 273, name: 'Chamois', quantity: 80, cost: 400 }] } } });
+      }
+      if (url.includes('weav3r')) {
+        return jsonRes({ items: [{ item_id: 273, item_name: 'Chamois', market_price: 20_000 }] });
+      }
+      return jsonRes({}, 500);
+    });
+
+    const [a, b] = await Promise.all([loadMarketFeed(), loadMarketFeed()]);
+    expect(a.source).toBe('live-fallback');
+    expect(a.items[0].item_id).toBe(273);
+    expect(b.fetchedAtIso).toBe(a.fetchedAtIso);
+    expect(fetchSpy.mock.calls.length).toBe(3); // deduped across concurrent requests!
+
+    const res = await getMarketRoute();
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Cache-Control')).toContain('s-maxage=20');
+  });
+
+  it('returns 500 from /api/market when market feed throws and covers telemetry helper state', async () => {
+    const marketMod = await import('@/lib/market-feed');
+    vi.spyOn(marketMod, 'loadMarketFeed').mockRejectedValueOnce(new Error('DB offline'));
+    const errRes = await getMarketRoute();
+    expect(errRes.status).toBe(500);
+
+    // Mock minimal localStorage + window for web telemetry helpers in node env
+    const store = new Map<string, string>();
+    const fakeStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => { store.set(k, v); },
+      removeItem: (k: string) => { store.delete(k); },
+    };
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 204 }));
+    vi.stubGlobal('localStorage', fakeStorage);
+    vi.stubGlobal('window', {});
+    vi.stubGlobal('navigator', { sendBeacon: vi.fn().mockReturnValue(false) });
+
+    const tel = await import('@/lib/telemetry');
+    expect(tel.isTelemetryEnabled()).toBe(true);
+    tel.savePendingTripIntent({
+      countryCode: 'swi',
+      suggestedItemId: 273,
+      predictedStock: 100,
+      dataAgeMin: 2,
+      plannerMode: 'classic',
+      travelMethod: 'business',
+      preTripItemIds: [],
+      startedAtMs: Date.now(),
+    });
+    expect(tel.loadPendingTripIntent()?.suggestedItemId).toBe(273);
+
+    // Flush trip outcome on in_abroad -> returning
+    tel.maybeFlushTripOutcome('in_abroad', {
+      tornId: 1,
+      name: 'X',
+      state: 'Traveling',
+      description: 'Returning to Torn from Switzerland',
+      destination: 'Switzerland',
+      destinationCode: 'swi',
+      currentTravel: { status: 'returning', countryCode: 'swi', countryName: 'Switzerland', timeLeftMinutes: 20, arrivesAtIso: null },
+      timeLeftSeconds: 1200,
+      hasExactTimer: true,
+      arrivesAtIso: null,
+      departedAtIso: null,
+      methodType: 'Business',
+      isTraveling: true,
+      isAbroad: false,
+      hasPrivateIsland: false,
+      bagItemIds: [273],
+      checkedAtIso: new Date().toISOString(),
+    });
+    expect(fetchSpy).toHaveBeenCalled();
+    expect(tel.loadPendingTripIntent()).toBeNull();
+
+    // Expired intent (>12h) returns null and clears storage
+    fakeStorage.setItem(
+      'torntravel.pendingTrip.v1',
+      JSON.stringify({ countryCode: 'swi', suggestedItemId: 273, startedAtMs: Date.now() - 13 * 3600_000 }),
+    );
+    expect(tel.loadPendingTripIntent()).toBeNull();
+
+    // Opt-out disables pending intents and clears saved intent
+    tel.setTelemetryEnabled(false);
+    expect(tel.isTelemetryEnabled()).toBe(false);
+    tel.savePendingTripIntent({
+      countryCode: 'swi',
+      suggestedItemId: 273,
+      predictedStock: 100,
+      dataAgeMin: 2,
+      plannerMode: 'classic',
+      travelMethod: 'business',
+      preTripItemIds: [],
+      startedAtMs: Date.now(),
+    });
+    expect(tel.loadPendingTripIntent()).toBeNull();
+    vi.unstubAllGlobals();
+  });
+});

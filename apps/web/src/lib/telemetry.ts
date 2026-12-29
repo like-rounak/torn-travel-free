@@ -39,7 +39,6 @@ export function setTelemetryEnabled(enabled: boolean): void {
 function sendPayload(payload: TelemetryPayload, bypassOptCheck = false): void {
   if (typeof window === 'undefined') return;
   if (!bypassOptCheck && !isTelemetryEnabled()) return;
-  // Avoid polluting production analytics from dev builds unless explicitly enabled
   const url = getTelemetryEndpoint();
   const body = JSON.stringify(payload);
   try {
