@@ -4,6 +4,7 @@ import {
   MAX_CITY_SHOP_BUY_PER_DAY,
   MAX_FOREIGN_SELL_PER_ITEM,
   NON_PACKABLE_ITEM_IDS,
+  isUniqueOutboundEquip,
 } from './constants.js';
 import {
   computeMaxRoundTripMinutes,
@@ -16,6 +17,7 @@ import type {
   CountryCode,
   ForeignSellCatalogItem,
   ItemCategory,
+  MarketListing,
   OutboundBagItem,
   OutboundBuySource,
   PlannerSettings,
@@ -33,6 +35,27 @@ interface OutboundCandidate {
   priceIsLive: boolean;
   unitProfit: number;
   maxQty: number;
+  isUniqueEquip: boolean;
+  listingVerified: boolean;
+  unitPrices?: number[];
+}
+
+function expandProfitableUnitPrices(
+  listings: MarketListing[],
+  sellPrice: number,
+  cap: number,
+): number[] {
+  const valid = listings
+    .filter((l) => Number.isFinite(l.price) && l.price > 0 && Number.isFinite(l.amount) && l.amount > 0 && l.price < sellPrice)
+    .sort((a, b) => a.price - b.price);
+  const out: number[] = [];
+  for (const l of valid) {
+    const count = Math.min(Math.floor(l.amount), cap - out.length);
+    const p = Math.round(l.price);
+    for (let i = 0; i < count; i++) out.push(p);
+    if (out.length >= cap) break;
+  }
+  return out;
 }
 
 function resolveDomesticBuy(
@@ -116,12 +139,28 @@ function solveOutboundBag(
       if (desired <= 0) return;
       const isBonus = bonusCat !== null && c.entry.category === bonusCat;
       const maxSlots = isBonus ? bonusLeft + generalLeft : generalLeft;
-      const maxAff =
-        c.buyPrice > 0 && Number.isFinite(cashLeft)
-          ? Math.floor(cashLeft / c.buyPrice)
-          : desired;
       const maxCity = c.buySource === 'city_buy' ? cityBuyLeft : Infinity;
-      const qty = Math.min(desired, maxSlots, maxAff, c.maxQty, maxCity);
+      const limitQty = Math.min(desired, maxSlots, c.maxQty, maxCity);
+      if (limitQty <= 0) return;
+
+      let qty = 0;
+      let spent = 0;
+      if (c.unitPrices && c.unitPrices.length > 0) {
+        const already = alloc.get(c.entry.item_id) ?? 0;
+        for (let i = already; i < c.unitPrices.length && qty < limitQty; i++) {
+          const p = c.unitPrices[i];
+          if (Number.isFinite(cashLeft) && spent + p > cashLeft) break;
+          spent += p;
+          qty += 1;
+        }
+      } else {
+        const maxAff =
+          c.buyPrice > 0 && Number.isFinite(cashLeft)
+            ? Math.floor(cashLeft / c.buyPrice)
+            : limitQty;
+        qty = Math.min(limitQty, maxAff);
+        spent = qty * c.buyPrice;
+      }
       if (qty <= 0) return;
 
       if (isBonus) {
@@ -131,7 +170,7 @@ function solveOutboundBag(
       } else {
         generalLeft -= qty;
       }
-      if (Number.isFinite(cashLeft)) cashLeft -= qty * c.buyPrice;
+      if (Number.isFinite(cashLeft)) cashLeft -= spent;
       if (c.buySource === 'city_buy' && Number.isFinite(cityBuyLeft)) cityBuyLeft -= qty;
       alloc.set(c.entry.item_id, (alloc.get(c.entry.item_id) ?? 0) + qty);
     };
@@ -149,7 +188,11 @@ function solveOutboundBag(
     for (const c of order) {
       const qty = alloc.get(c.entry.item_id) ?? 0;
       if (qty <= 0) continue;
-      const totalCost = qty * c.buyPrice;
+      const pickedPrices = c.unitPrices ? c.unitPrices.slice(0, qty) : undefined;
+      const totalCost = pickedPrices
+        ? pickedPrices.reduce((s, p) => s + p, 0)
+        : qty * c.buyPrice;
+      const avgBuyPrice = qty > 0 ? Math.round(totalCost / qty) : c.buyPrice;
       const totalRevenue = qty * c.sellPrice;
       const lineProfit = totalRevenue - totalCost;
       items.push({
@@ -160,12 +203,14 @@ function solveOutboundBag(
         isBlackMarket: c.entry.is_black_market,
         qty,
         buySource: c.buySource,
-        buyPrice: c.buyPrice,
+        buyPrice: avgBuyPrice,
         sellPrice: c.sellPrice,
         priceIsLive: c.priceIsLive,
         totalCost,
         totalRevenue,
         profit: lineProfit,
+        ...(c.isUniqueEquip ? { isUniqueEquip: true, listingVerified: c.listingVerified } : {}),
+        ...(pickedPrices ? { unitPrices: pickedPrices } : {}),
       });
       profit += lineProfit;
     }
@@ -244,21 +289,58 @@ export function solveCountryOutbound(
   cashBudget: number | null,
   respectCityBuyCap: boolean,
   cityBuyRemaining: number = MAX_CITY_SHOP_BUY_PER_DAY,
+  marketListingsByItem?: Record<number, MarketListing[]>,
 ): SolvedOutboundLeg {
   const candidates: OutboundCandidate[] = [];
   for (const entry of rawOut) {
-    const buy = resolveDomesticBuy(entry, outboundBuySource, respectCityBuyCap);
-    if (!buy) continue;
     const hasLiveBm = entry.is_black_market && typeof entry.live_cost === 'number' && entry.live_cost > 0;
     const sellPrice = hasLiveBm ? Math.round(entry.live_cost!) : Math.round(entry.static_sell_price);
     if (sellPrice <= 0) continue;
+
+    const isUnique = isUniqueOutboundEquip(entry);
+    const liveListings = isUnique ? marketListingsByItem?.[entry.item_id] : undefined;
+
+    // For unique weapons/armor with live Item Market listings (polled only in Torn + active tab):
+    // price and cap strictly by individual profitable listings (price < sellPrice).
+    if (isUnique && liveListings !== undefined && outboundBuySource !== 'city_buy') {
+      const cityProfitable =
+        typeof entry.city_buy_price === 'number' &&
+        entry.city_buy_price > 0 &&
+        entry.city_buy_price < sellPrice &&
+        outboundBuySource === 'best_bulk';
+      const unitPrices = expandProfitableUnitPrices(liveListings, sellPrice, MAX_FOREIGN_SELL_PER_ITEM);
+      if (unitPrices.length > 0 && (!cityProfitable || unitPrices[0] <= entry.city_buy_price!)) {
+        candidates.push({
+          entry,
+          buySource: 'market_price',
+          buyPrice: unitPrices[0],
+          sellPrice,
+          priceIsLive: hasLiveBm,
+          unitProfit: sellPrice - unitPrices[0],
+          maxQty: unitPrices.length,
+          isUniqueEquip: true,
+          listingVerified: true,
+          unitPrices,
+        });
+        continue;
+      }
+      if (!cityProfitable) {
+        // Live market had zero profitable listings — skip rather than trusting stale averages.
+        continue;
+      }
+    }
+
+    const buy = resolveDomesticBuy(entry, outboundBuySource, respectCityBuyCap);
+    if (!buy) continue;
     const unitProfit = sellPrice - buy.buyPrice;
     if (unitProfit <= 0) continue;
     const cityCap =
       buy.buySource === 'city_buy' && respectCityBuyCap
         ? Math.max(0, cityBuyRemaining)
         : MAX_FOREIGN_SELL_PER_ITEM;
-    const maxQty = Math.min(MAX_FOREIGN_SELL_PER_ITEM, buy.capQty, cityCap);
+    // Without live listings, cap non-City-Shop unique weapons/armor strictly to 1x to avoid fake 29x profits.
+    const uniqueCap = isUnique && buy.buySource !== 'city_buy' ? 1 : MAX_FOREIGN_SELL_PER_ITEM;
+    const maxQty = Math.min(MAX_FOREIGN_SELL_PER_ITEM, buy.capQty, cityCap, uniqueCap);
     if (maxQty <= 0) continue;
     candidates.push({
       entry,
@@ -268,6 +350,8 @@ export function solveCountryOutbound(
       priceIsLive: hasLiveBm,
       unitProfit,
       maxQty,
+      isUniqueEquip: isUnique && buy.buySource !== 'city_buy',
+      listingVerified: false,
     });
   }
 
@@ -412,6 +496,8 @@ export function computeTwoWayTradePlan(
           outboundBuySource,
           cashBudget !== null ? Math.max(0, cashBudget - tripBct) : null,
           respectCityBuyCap,
+          MAX_CITY_SHOP_BUY_PER_DAY,
+          options.marketListingsByItem,
         );
 
     const flyCashCap = settings.maxCarryFlightCash ?? null;

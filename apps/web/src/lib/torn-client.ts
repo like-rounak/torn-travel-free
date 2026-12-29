@@ -1,6 +1,7 @@
 import {
   EXTERNAL_APIS,
   parseTornProfileStatus,
+  type MarketListing,
   type TornKeyTier,
   type UserTravelStatus,
 } from '@torn-travel/core';
@@ -228,4 +229,46 @@ export async function fetchTornUserSnapshotClient(
   }
 
   throw new Error(lastError);
+}
+
+interface ItemMarketV2Response {
+  itemmarket?:
+    | {
+        listings?: Array<{ price?: number; amount?: number }>;
+      }
+    | Array<{ cost?: number; quantity?: number; price?: number; amount?: number }>;
+  error?: { code?: number; error?: string };
+}
+
+/**
+ * Fetches live individual Item Market listings for a single unique weapon/armor item.
+ * Works on any key tier (Public+). Caller must gate polling to BETA + in_torn + active tab.
+ */
+export async function fetchItemMarketListingsClient(
+  apiKey: string,
+  itemId: number,
+  signal?: AbortSignal,
+): Promise<MarketListing[]> {
+  const clean = apiKey.trim();
+  if (!clean || !Number.isInteger(itemId) || itemId <= 0) return [];
+  const url = `${EXTERNAL_APIS.TORN_API_V2}/market/${itemId}/itemmarket?limit=30&key=${encodeURIComponent(clean)}`;
+  const json = await fetchJson<ItemMarketV2Response>(url, signal);
+  if (json.error) {
+    throw new TornApiError(json.error.error || `Torn API Error #${json.error.code}`, json.error.code);
+  }
+  const rawList = Array.isArray(json.itemmarket)
+    ? json.itemmarket
+    : Array.isArray(json.itemmarket?.listings)
+      ? json.itemmarket.listings
+      : [];
+  const parsed: MarketListing[] = [];
+  for (const row of rawList) {
+    if (!row || typeof row !== 'object') continue;
+    const price = Number('price' in row && row.price !== undefined ? row.price : 'cost' in row ? row.cost : NaN);
+    const amount = Number('amount' in row && row.amount !== undefined ? row.amount : 'quantity' in row ? row.quantity : NaN);
+    if (!Number.isFinite(price) || price <= 0 || !Number.isFinite(amount) || amount <= 0) continue;
+    parsed.push({ price: Math.round(price), amount: Math.floor(amount) });
+  }
+  parsed.sort((a, b) => a.price - b.price);
+  return parsed.slice(0, 30);
 }

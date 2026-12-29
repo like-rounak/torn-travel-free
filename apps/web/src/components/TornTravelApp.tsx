@@ -7,9 +7,11 @@ import { AlertTriangle, CheckCircle2, Heart, Info, KeyRound, Plane, X } from 'lu
 import {
   DEFAULT_PLANNER_SETTINGS,
   generateTravelPlan,
+  isUniqueOutboundEquip,
   type CurrentTravelState,
   type DemandHourProfileMap,
   type ForeignSellCatalogItem,
+  type MarketListing,
   type OutboundBuySource,
   type PlannerSettings,
   type TravelMarketItem,
@@ -24,6 +26,7 @@ import {
 import {
   TORN_KEY_STORAGE_KEY,
   TornApiError,
+  fetchItemMarketListingsClient,
   fetchTornUserSnapshotClient,
 } from '@/lib/torn-client';
 import { FiltersPanel } from './FiltersPanel';
@@ -47,6 +50,8 @@ const DonateModal = dynamic(
 const STORAGE_KEY = 'torntravel.settings.v2';
 const BETA_STORAGE_KEY = 'torntravel.beta.v1';
 const AUTO_POLL_MS = 60_000;
+const EQUIP_LISTINGS_TTL_MS = 180_000;
+const EQUIP_LISTINGS_MAX_ITEMS = 12;
 const STALE_DATA_MS = 5 * 60_000;
 
 const IDLE_TRAVEL: CurrentTravelState = {
@@ -99,8 +104,10 @@ export function TornTravelApp({
   const [pollPausedMsg, setPollPausedMsg] = useState<string | null>(null);
   const [connecting, setConnecting] = useState(false);
   const [toast, setToast] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [marketListingsByItem, setMarketListingsByItem] = useState<Record<number, MarketListing[]>>({});
 
   const lastFetchRef = useRef<number>(Date.parse(initialFetchedAtIso));
+  const listingsFetchedAtRef = useRef<number>(0);
   const profileAutoAppliedRef = useRef<boolean>(false);
   const hasSavedSettingsRef = useRef<boolean>(false);
   const prevTravelStatusRef = useRef<UserTravelStatus['currentTravel']['status'] | null>(null);
@@ -338,6 +345,8 @@ export function TornTravelApp({
     setAuthError(null);
     prevTravelStatusRef.current = null;
     profileAutoAppliedRef.current = false;
+    listingsFetchedAtRef.current = 0;
+    setMarketListingsByItem({});
     setShowKeyModal(false);
     trackEvent('key_removed');
     showToast('ok', 'API key removed from this browser.');
@@ -393,6 +402,97 @@ export function TornTravelApp({
 
   const connected = Boolean(apiKey && user);
 
+  // Polite, strictly gated live listing poll for unique outbound weapons/armor:
+  // ONLY runs when BETA is ON, user has an API key, user is in Torn (never flying/abroad/returning),
+  // and the browser tab is active/visible. Max 12 candidate items every 3 minutes.
+  useEffect(() => {
+    const inTorn = user?.currentTravel.status === 'in_torn';
+    if (!betaEnabled || !connected || !apiKey || !inTorn || pollPausedRef.current) return;
+
+    const controller = new AbortController();
+    let cancelled = false;
+
+    const pollListings = async () => {
+      if (cancelled || document.visibilityState !== 'visible') return;
+      if (pollPausedRef.current || Date.now() < pollBackoffUntilRef.current) return;
+      if (Date.now() - listingsFetchedAtRef.current < EQUIP_LISTINGS_TTL_MS) return;
+
+      const blacklistedOut = new Set<number>(settings.blacklistedOutboundItemIds ?? []);
+      const disabledIds = new Set<number>(settings.disabledItemIds);
+      const bestMargin = new Map<number, number>();
+      for (const f of foreignCatalog) {
+        if (!isUniqueOutboundEquip(f)) continue;
+        if (!settings.enabledCategories[f.category]) continue;
+        if (blacklistedOut.has(f.item_id) || disabledIds.has(f.item_id)) continue;
+        const sell = f.is_black_market && f.live_cost && f.live_cost > 0 ? f.live_cost : f.static_sell_price;
+        const lowRef = Math.min(
+          f.market_price && f.market_price > 0 ? f.market_price : Infinity,
+          f.lowest_price && f.lowest_price > 0 ? f.lowest_price : Infinity,
+        );
+        if (!Number.isFinite(lowRef) || lowRef >= sell) continue;
+        const margin = sell - lowRef;
+        if ((bestMargin.get(f.item_id) ?? -Infinity) < margin) bestMargin.set(f.item_id, margin);
+      }
+
+      const targets = [...bestMargin.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, EQUIP_LISTINGS_MAX_ITEMS)
+        .map(([id]) => id);
+
+      if (targets.length === 0) return;
+      listingsFetchedAtRef.current = Date.now();
+      const updates: Record<number, MarketListing[]> = {};
+
+      for (const itemId of targets) {
+        if (cancelled || document.visibilityState !== 'visible') break;
+        try {
+          updates[itemId] = await fetchItemMarketListingsClient(apiKey, itemId, controller.signal);
+          await new Promise((resolve) => setTimeout(resolve, 150));
+        } catch (err) {
+          if (err instanceof DOMException && err.name === 'AbortError') return;
+          if (err instanceof TornApiError) {
+            if (err.fatalKey) {
+              pollPausedRef.current = true;
+              setPollPausedMsg(`${err.message} — polling paused. Click API key to update.`);
+              return;
+            }
+            if (err.rateLimited) {
+              pollBackoffUntilRef.current = Date.now() + 120_000;
+              return;
+            }
+          }
+          break;
+        }
+      }
+
+      if (!cancelled && Object.keys(updates).length > 0) {
+        setMarketListingsByItem((prev) => ({ ...prev, ...updates }));
+      }
+    };
+
+    void pollListings();
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void pollListings();
+    };
+    const interval = setInterval(onVisible, EQUIP_LISTINGS_TTL_MS);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      cancelled = true;
+      controller.abort();
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [
+    betaEnabled,
+    connected,
+    apiKey,
+    user?.currentTravel.status,
+    foreignCatalog,
+    settings.enabledCategories,
+    settings.blacklistedOutboundItemIds,
+    settings.disabledItemIds,
+  ]);
+
   const effectiveCurrentTravel = useMemo<CurrentTravelState | null>(() => {
     const source = connected && user ? user.currentTravel : manualTravel;
     if (!source || source.status === 'in_torn') return null;
@@ -438,6 +538,8 @@ export function TornTravelApp({
               outboundBuySource,
               respectCityBuyCap,
               carriedBagItems: connected ? user?.bagItems : undefined,
+              marketListingsByItem:
+                connected && user?.currentTravel.status === 'in_torn' ? marketListingsByItem : undefined,
             }
           : {}),
       }),
@@ -451,10 +553,12 @@ export function TornTravelApp({
       connected,
       user?.timing,
       user?.bagItems,
+      user?.currentTravel.status,
       betaEnabled,
       foreignCatalog,
       outboundBuySource,
       respectCityBuyCap,
+      marketListingsByItem,
     ],
   );
 
