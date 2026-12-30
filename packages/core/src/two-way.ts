@@ -300,10 +300,10 @@ export function solveCountryOutbound(
   marketListingsByItem?: Record<number, MarketListing[]>,
   cityShopLiveStock?: CityShopLiveStock,
 ): SolvedOutboundLeg {
-  const cityOnly = settings.outboundCityOnly ?? true;
-  const effectiveSource: OutboundBuySource = cityOnly ? 'city_buy' : outboundBuySource;
+  const effectiveSource: OutboundBuySource = outboundBuySource;
+  const isCityOnlySource = effectiveSource === 'city_buy';
 
-  if (cityOnly && !cityShopLiveStock) {
+  if (isCityOnlySource && !cityShopLiveStock) {
     const hasStaticCity = rawOut.some(
       (e) => typeof e.city_buy_price === 'number' && e.city_buy_price > 0,
     );
@@ -457,7 +457,7 @@ export function solveCountryOutbound(
       profit: 0,
       cityQtyUsed: 0,
       noOutboundReason:
-        cityOnly && cityShopLiveStock
+        isCityOnlySource && cityShopLiveStock
           ? 'No profitable City Shop items in stock right now'
           : 'Fly empty — no profitable outbound sales',
     };

@@ -240,7 +240,6 @@
     cashOnHand: null,
     maxCashPerTrip: null,
     maxCarryFlightCash: null,
-    outboundCityOnly: true,
     outboundIncludeWeapons: false,
     blacklistedItemIds: [],
     blacklistedOutboundItemIds: [],
@@ -855,9 +854,9 @@
   }
   __name(buildOutboundByCountry, "buildOutboundByCountry");
   function solveCountryOutbound(rawOut, settings, outboundBuySource, cashBudget, respectCityBuyCap, cityBuyRemaining = MAX_CITY_SHOP_BUY_PER_DAY, marketListingsByItem, cityShopLiveStock) {
-    const cityOnly = settings.outboundCityOnly ?? true;
-    const effectiveSource = cityOnly ? "city_buy" : outboundBuySource;
-    if (cityOnly && !cityShopLiveStock) {
+    const effectiveSource = outboundBuySource;
+    const isCityOnlySource = effectiveSource === "city_buy";
+    if (isCityOnlySource && !cityShopLiveStock) {
       const hasStaticCity = rawOut.some((e) => typeof e.city_buy_price === "number" && e.city_buy_price > 0);
       if (!hasStaticCity) {
         return {
@@ -986,7 +985,7 @@
         totalRevenue: 0,
         profit: 0,
         cityQtyUsed: 0,
-        noOutboundReason: cityOnly && cityShopLiveStock ? "No profitable City Shop items in stock right now" : "Fly empty \u2014 no profitable outbound sales"
+        noOutboundReason: isCityOnlySource && cityShopLiveStock ? "No profitable City Shop items in stock right now" : "Fly empty \u2014 no profitable outbound sales"
       };
     }
     const items = solveOutboundBag(candidates, settings.capacity, settings.companySpecial, cashBudget !== null ? Math.max(0, cashBudget) : null, respectCityBuyCap, cityBuyRemaining);
@@ -2919,7 +2918,6 @@
         case "rehabTrip":
         case "showStockPrediction":
         case "showAlternativeItem":
-        case "outboundCityOnly":
         case "outboundIncludeWeapons":
           if (typeof val === "boolean")
             out[k] = val;
@@ -4280,11 +4278,6 @@
       );
       if (state.betaMode) {
         addToggle(
-          "Buy in Torn City shops only",
-          state.settings.outboundCityOnly ?? true,
-          (v) => this.actions.onUpdateSettings({ outboundCityOnly: v })
-        );
-        addToggle(
           "Include weapons & armor (outbound)",
           state.settings.outboundIncludeWeapons ?? false,
           (v) => this.actions.onUpdateSettings({ outboundIncludeWeapons: v })
@@ -4921,7 +4914,7 @@
     }, "refreshCityShops");
     const refreshUniqueMarketListings = /* @__PURE__ */ __name(async () => {
       const { key } = getActiveApiKey();
-      if ((settings.outboundCityOnly ?? true) || !betaMode || !key || !marketFeed?.foreignCatalog || document.visibilityState !== "visible") return;
+      if (!betaMode || !key || !marketFeed?.foreignCatalog || document.visibilityState !== "visible") return;
       if (user && user.currentTravel.status !== "in_torn") return;
       if (Date.now() < rateLimitUntilMs) return;
       if (Date.now() - lastListingPollMs < LISTING_POLL_COOLDOWN_MS) return;

@@ -510,7 +510,6 @@ export function TornTravelApp({
 
     const controller = new AbortController();
     let cancelled = false;
-    const cityOnly = settings.outboundCityOnly ?? true;
     const includeWeapons = settings.outboundIncludeWeapons ?? false;
 
     const pollCityShops = async (force = false) => {
@@ -539,7 +538,7 @@ export function TornTravelApp({
     };
 
     const pollListings = async (force = false) => {
-      if (cityOnly) return false;
+      if (outboundBuySource === 'city_buy') return false;
       if (cancelled || document.visibilityState !== 'visible') return false;
       if (pollPausedRef.current || Date.now() < pollBackoffUntilRef.current) return false;
       if (!force && Date.now() - listingsFetchedAtRef.current < EQUIP_LISTINGS_TTL_MS) return false;
@@ -638,7 +637,7 @@ export function TornTravelApp({
     apiKey,
     user?.currentTravel.status,
     foreignCatalog,
-    settings.outboundCityOnly,
+    outboundBuySource,
     settings.outboundIncludeWeapons,
     settings.enabledCategories,
     settings.blacklistedOutboundItemIds,
