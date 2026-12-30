@@ -290,8 +290,6 @@ export interface PlannerSettings {
   maxCashPerTrip: number | null;
   /** Max wallet cash to carry abroad on flights (0 = $0 mug-safe, null = ∞). */
   maxCarryFlightCash?: number | null;
-  /** When true (BETA default), outbound buys only use Torn City shops with verified stock. */
-  outboundCityOnly?: boolean;
   /** When false (BETA default), Arms Dealer weapons & armor are excluded from outbound buys. */
   outboundIncludeWeapons?: boolean;
   blacklistedItemIds: number[];

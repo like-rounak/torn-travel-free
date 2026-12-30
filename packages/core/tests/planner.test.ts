@@ -589,7 +589,7 @@ describe('BETA two-way live trading solver', () => {
     const plan = computeTwoWayTradePlan(
       travelItems,
       foreignCatalog,
-      { ...DEFAULT_PLANNER_SETTINGS, capacity: 28, travelMethod: 'business', enabledCountries: ['uni', 'haw', 'mex'], outboundCityOnly: false, outboundIncludeWeapons: true },
+      { ...DEFAULT_PLANNER_SETTINGS, capacity: 28, travelMethod: 'business', enabledCountries: ['uni', 'haw', 'mex'], outboundIncludeWeapons: true },
       now,
       { outboundBuySource: 'best_bulk' },
     );
@@ -616,7 +616,7 @@ describe('BETA two-way live trading solver', () => {
     const plan = computeTwoWayTradePlan(
       travelItems,
       foreignCatalog,
-      { ...DEFAULT_PLANNER_SETTINGS, capacity: 28, maxCashPerTrip: 25_000_000, enabledCountries: ['uni'], outboundCityOnly: false },
+      { ...DEFAULT_PLANNER_SETTINGS, capacity: 28, maxCashPerTrip: 25_000_000, enabledCountries: ['uni'] },
       now,
       { outboundBuySource: 'best_bulk' },
     );
@@ -660,7 +660,6 @@ describe('BETA two-way live trading solver', () => {
         enabledCountries: ['uni'],
         respectAbroadStock: true,
         minStockOnLanding: 0,
-        outboundCityOnly: false,
       },
       now,
       {
@@ -703,7 +702,6 @@ describe('BETA two-way live trading solver', () => {
         enabledCountries: ['uni'],
         respectAbroadStock: true,
         minStockOnLanding: 0,
-        outboundCityOnly: false,
       },
       now,
       {
@@ -1663,7 +1661,6 @@ describe('BETA cash split (buy in Torn vs carry on flight)', () => {
         travelMethod: 'business',
         autoShiftHours: 4,
         enabledCountries: ['uni'],
-        outboundCityOnly: false,
       },
       now,
       {
@@ -1687,7 +1684,6 @@ describe('BETA cash split (buy in Torn vs carry on flight)', () => {
         autoShiftHours: 4,
         enabledCountries: ['uni'],
         minStockOnLanding: 0,
-        outboundCityOnly: false,
       },
       now,
       {

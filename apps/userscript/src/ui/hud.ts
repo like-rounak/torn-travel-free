@@ -863,9 +863,6 @@ export class TornTravelHud {
       this.actions.onUpdateSettings({ respectAbroadStock: v }),
     );
     if (state.betaMode) {
-      addToggle('Buy in Torn City shops only', state.settings.outboundCityOnly ?? true, (v) =>
-        this.actions.onUpdateSettings({ outboundCityOnly: v }),
-      );
       addToggle('Include weapons & armor (outbound)', state.settings.outboundIncludeWeapons ?? false, (v) =>
         this.actions.onUpdateSettings({ outboundIncludeWeapons: v }),
       );

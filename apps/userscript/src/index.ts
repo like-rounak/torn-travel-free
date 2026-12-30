@@ -290,7 +290,7 @@ function bootstrap(): void {
 
   const refreshUniqueMarketListings = async () => {
     const { key } = getActiveApiKey();
-    if ((settings.outboundCityOnly ?? true) || !betaMode || !key || !marketFeed?.foreignCatalog || document.visibilityState !== 'visible') return;
+    if (!betaMode || !key || !marketFeed?.foreignCatalog || document.visibilityState !== 'visible') return;
     if (user && user.currentTravel.status !== 'in_torn') return;
     if (Date.now() < rateLimitUntilMs) return;
     if (Date.now() - lastListingPollMs < LISTING_POLL_COOLDOWN_MS) return;

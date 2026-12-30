@@ -31,17 +31,16 @@ First — huge credit to [url=https://www.torn.com/profiles.php?XID=2132482][b]T
   - [i]Minimal (sweet spot for most folks):[/i] exact flight timer, cooldowns/bars, auto-detected capacity, perks, OC & ranked war markers.
   - [i]Limited access:[/i] adds auto wallet cash and live travel bag valuation (no need for a Full key).
 [*][b]Classic mode (default):[/b] Use the [i]Fly with cash[/i] slider (or type [i]10k[/i], [i]100k[/i], [i]1.5m[/i], [i]250000[/i], [i]0[/i], or leave blank for ∞). Pick your countries/categories, hit [i]Edit prices[/i] for custom sell sources, and follow the timeline at the top.
-[*][b]BETA mode (toggle in the navbar):[/b] Turns on [b]2-way trading[/b] — what's genuinely new here! Under [i]Torn buy budget[/i] you get:
-  - [b]Buy in Torn City shops only[/b] (default [b]ON[/b]): avoids misleading Item Market prices that sell out instantly. Uses your API key ([i]Public[/i] works) to check live City Shop stock.
+[*][b]BETA mode (toggle in the navbar):[/b] Turns on [b]2-way trading[/b] — what's genuinely new here! Pick your [i]Buy[/i] source right on the plan header ([i]Best bulk[/i], [i]Bazaar avg[/i], [i]Market[/i], [i]Lowest[/i], or [i]City shop[/i]):
+  - Uses your API key ([i]Public[/i] works) to check live City Shop stock and verify live Item Market listing depth for ALL market items (Trench Coat, clothing, weapons, armor, etc.) while you're in Torn on an active tab — capping unverified market buys to [b]1x[/b] safely so a single cheap listing never looks like 29x.
   - [b]Include weapons & armor[/b] (default [b]OFF[/b]): lets you opt in to Arms Dealer weapons and armor when selling abroad.
-  - Turn off [i]City shops only[/i] to include Item Market / Bazaar — ALL market items (Trench Coat, clothing, weapons, armor, etc.) are checked against live Item Market listings while you're in Torn on an active tab, and capped to [b]1x[/b] safely when unverified so a single cheap listing never looks like 29x.
   - Click any outbound Torn link to buy, and when you switch back to this tab it automatically refreshes your live Torn cash, City Shop stock, and market listings.
   - Set [i]Fly with cash[/i] to [b]$0[/b] to fly mug-safe and fund your return load from outbound sale revenue.
 [*][b]Pauses & filler trips:[/b] Just like torntravel.com, pausing for a better restock wave is built in (and enabled by default under [i]Respect abroad stock[/i]), plus long gaps automatically slot in profitable nearby round trips instead of sitting idle.
 [/list]
 
 [img]https://raw.githubusercontent.com/like-rounak/torn-travel-free/main/docs/forum/beta-settings.png[/img]
-[i](BETA settings — Torn buy budget, Buy in Torn City shops only (ON), Include weapons & armor (OFF), and Fly with cash)[/i]
+[i](BETA settings — Torn buy budget, Include weapons & armor (OFF), and Fly with cash)[/i]
 
 [b][size=14]How it's different from torntravel.com[/size][/b]
 [list]
@@ -66,7 +65,7 @@ No paywalls and no ads, so if the tool saves you some wasted flights or nets you
 [b][size=14]TL;DR[/size][/b]
 [list]
 [*]Free, open-source travel planner inspired by [b]TheMrMiku [2132482][/b] / [url=https://www.torntravel.com/]torntravel.com[/url] (credit to him for timeline + restock pauses): [url=https://torn-travel-free.vercel.app/]torn-travel-free.vercel.app[/url]
-[*]What's new here: [b]BETA 2-way outbound trading[/b] with live City Shop stock (default ON), optional weapons & armor (default OFF), live Item Market depth checks, auto-refresh when returning from Torn, and Fly $0 mug-safe planning.
+[*]What's new here: [b]BETA 2-way outbound trading[/b] with live City Shop stock, live Item Market depth checks (1x safe cap when unverified), optional weapons & armor (default OFF), auto-refresh when returning from Torn, and Fly $0 mug-safe planning.
 [*]API key is optional & 100% browser-only (Public works for City Shop stock; Limited access adds cash & bag tracking).
 [*]Optional Xan/item donations to keep it free: [url=https://www.torn.com/profiles.php?XID=3815420][b]Lithium69 [3815420][/b][/url].
 [/list]
@@ -84,5 +83,5 @@ Happy flying!
 2. **BETA 2-way outbound trading** (`docs/forum/beta-two-way.png`)
 ![BETA 2-way](./docs/forum/beta-two-way.png)
 
-3. **BETA settings (`Torn buy budget`, `Buy in Torn City shops only`, `Include weapons & armor`, `Fly with cash`)** (`docs/forum/beta-settings.png`)
+3. **BETA settings (`Torn buy budget`, `Include weapons & armor`, `Fly with cash`)** (`docs/forum/beta-settings.png`)
 ![BETA settings](./docs/forum/beta-settings.png)
