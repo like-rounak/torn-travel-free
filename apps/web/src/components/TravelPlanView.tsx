@@ -605,26 +605,20 @@ export const TravelPlanView = memo(function TravelPlanView({
         <div className="flex flex-wrap items-center gap-3 text-[12px] sm:gap-4">
           {betaMode && onOutboundSourceChange && (
             <>
-              {(settings.outboundCityOnly ?? true) ? (
-                <span className="rounded border border-[#1f3328] bg-[#101c16] px-2 py-0.5 text-[11px] font-medium text-[#86efac]">
-                  City shops only
-                </span>
-              ) : (
-                <label className="flex items-center gap-1.5 text-[#7c8596]">
-                  <span>Buy</span>
-                  <select
-                    value={outboundBuySource}
-                    onChange={(e) => onOutboundSourceChange(e.target.value as OutboundBuySource)}
-                    className="rounded border border-[#282d38] bg-[#16191f] px-2 py-1 text-[12px] text-[#eceef2] focus:border-[#3d4452] focus:outline-none"
-                  >
-                    {BUY_SOURCE_LABELS.map(([val, label]) => (
-                      <option key={val} value={val}>
-                        {label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              )}
+              <label className="flex items-center gap-1.5 text-[#7c8596]">
+                <span>Buy</span>
+                <select
+                  value={outboundBuySource}
+                  onChange={(e) => onOutboundSourceChange(e.target.value as OutboundBuySource)}
+                  className="rounded border border-[#282d38] bg-[#16191f] px-2 py-1 text-[12px] text-[#eceef2] focus:border-[#3d4452] focus:outline-none"
+                >
+                  {BUY_SOURCE_LABELS.map(([val, label]) => (
+                    <option key={val} value={val}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </label>
               <label className="flex cursor-pointer items-center gap-1.5 text-[#9aa3b2] hover:text-[#eceef2]">
                 <input
                   type="checkbox"

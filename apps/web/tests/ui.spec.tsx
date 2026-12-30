@@ -127,7 +127,7 @@ describe('SettingsPanel UX', () => {
     expect(screen.queryByLabelText('Torn buy budget')).not.toBeInTheDocument();
     expect(screen.getByLabelText('Fly with cash')).toBeInTheDocument();
 
-    // BETA: both Torn buy budget and Fly with cash are shown, plus City-shops-only (ON) & Include weapons (OFF)
+    // BETA: both Torn buy budget and Fly with cash are shown, plus Include weapons (OFF); City-shops-only toggle is removed
     rerender(
       <SettingsPanel
         settings={{ ...DEFAULT_PLANNER_SETTINGS, maxCashPerTrip: 1_000_000, maxCarryFlightCash: 5_000_000 }}
@@ -141,10 +141,7 @@ describe('SettingsPanel UX', () => {
     );
 
     expect(screen.getByText('Auto (Limited access)')).toBeInTheDocument();
-    const cityOnlyCb = screen.getByLabelText(/Buy in Torn City shops only/i);
-    expect(cityOnlyCb).toBeChecked();
-    await userEvent.click(cityOnlyCb);
-    expect(onChange).toHaveBeenCalledWith({ outboundCityOnly: false });
+    expect(screen.queryByLabelText(/Buy in Torn City shops only/i)).not.toBeInTheDocument();
     const weaponsCb = screen.getByLabelText(/Include weapons & armor/i);
     expect(weaponsCb).not.toBeChecked();
     await userEvent.click(weaponsCb);
@@ -405,7 +402,6 @@ describe('TravelPlanView UX', () => {
       ...DEFAULT_PLANNER_SETTINGS,
       enabledCountries: ['swi' as const],
       minStockOnLanding: 0,
-      outboundCityOnly: false,
       outboundIncludeWeapons: true,
     };
     const plan = generateTravelPlan(SAMPLE_ITEMS, settings, NOW, {
@@ -736,7 +732,7 @@ describe('TornTravelApp integration & Level 15 guards', () => {
     localStorage.setItem('torntravel.beta.v1', '1');
     localStorage.setItem(
       'torntravel.settings.v2',
-      JSON.stringify({ outboundCityOnly: false, outboundIncludeWeapons: true }),
+      JSON.stringify({ outboundIncludeWeapons: true }),
     );
     let marketCalls = 0;
 
@@ -901,12 +897,12 @@ describe('TornTravelApp integration & Level 15 guards', () => {
     await waitFor(() => expect(screen.getAllByText('6 in shop').length).toBeGreaterThan(0));
     expect(screen.queryByText('75%')).toBeNull();
 
-    // Verify no-key City-shops-only reason renders directly inside Pack outbound (sell) cells
+    // Verify no-key City-shop reason renders directly inside Pack outbound (sell) cells when Buy source is City shop
     const noKeyPlan = generateTravelPlan(
       SAMPLE_ITEMS,
       { ...DEFAULT_PLANNER_SETTINGS, enabledCountries: ['swi'], minStockOnLanding: 0 },
       NOW,
-      { foreignCatalog: trenchCatalog },
+      { foreignCatalog: trenchCatalog, outboundBuySource: 'city_buy' },
     );
     render(
       <TravelPlanView
@@ -914,6 +910,7 @@ describe('TornTravelApp integration & Level 15 guards', () => {
         settings={{ ...DEFAULT_PLANNER_SETTINGS, enabledCountries: ['swi'], minStockOnLanding: 0 }}
         hasActiveFlight={false}
         betaMode
+        outboundBuySource="city_buy"
         onToggleOption={vi.fn()}
         onBlacklist={vi.fn()}
       />,
